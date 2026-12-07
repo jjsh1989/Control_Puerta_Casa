@@ -276,3 +276,29 @@ def copia_diaria_sin_telegram():
     copias.hacer_copia("prueba")
     obs["mandadas_con_telegram"] = len(mandadas)
     return obs
+
+
+# ---------------------------------------------------------------- WhatsApp sin «en línea» permanente
+
+def whatsapp_invisible():
+    """La sesión de WAHA se configura para no marcarse «en línea», conservando el resto de su configuración,
+    solo una vez; y tras enviar un mensaje el número vuelve a «desconectado»."""
+    import waha
+    sesion = {"name": waha.WAHA_SESION, "status": "WORKING",
+              "config": {"webhooks": [{"url": "http://ejemplo.invalid"}], "noweb": {"store": {"enabled": True}}}}
+    llamadas = []
+
+    def api(metodo, ruta, cuerpo=None, **k):
+        llamadas.append((metodo, ruta, cuerpo))
+        if metodo == "GET" and ruta.startswith("/api/sessions/"):
+            return 200, sesion
+        if metodo == "PUT":
+            sesion["config"] = cuerpo["config"]
+        return 200, {}
+    waha._api = api
+    waha.asegurar_listo = lambda *a, **k: None
+    obs = {"primera": waha.asegurar_invisible(), "config": sesion["config"], "segunda": waha.asegurar_invisible()}
+    del llamadas[:]
+    waha.enviar({}, "+34 600 000 000", "hola")
+    obs["envio"] = [(m, r, c) for m, r, c in llamadas]
+    return obs

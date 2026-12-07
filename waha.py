@@ -8,6 +8,9 @@ Control de WAHA (WhatsApp HTTP API) cuando todo corre con docker compose.
 - Todo cambio queda anotado en el historial de la cuenta principal.
 
 WAHA no es oficial de WhatsApp: úsalo con pocos mensajes y a contactos conocidos.
+
+La sesión se configura para NO marcarse «en línea» al conectar (noweb.markOnline = false): si no,
+los contactos verían el número siempre «en línea», porque WAHA está conectado día y noche.
 """
 
 import json
@@ -141,10 +144,49 @@ def estado_sesion():
     return {"estado": "DESCONOCIDO"}
 
 
+# Que el número no aparezca siempre «en línea» (WAHA está conectado todo el día).
+CONFIG_INVISIBLE = {"noweb": {"markOnline": False}}
+
+
+def _config_invisible(config):
+    """La configuración de la sesión con markOnline desactivado, sin tocar lo demás."""
+    config = dict(config or {})
+    config["noweb"] = {**(config.get("noweb") or {}), "markOnline": False}
+    return config
+
+
+def asegurar_invisible():
+    """Si la sesión aún se marca «en línea», cambia su configuración (WAHA la reinicia sola, sin QR).
+    Devuelve True si ha tenido que cambiarla."""
+    codigo, r = _api("GET", f"/api/sessions/{WAHA_SESION}", timeout=10)
+    if codigo != 200 or not isinstance(r, dict):
+        return False
+    config = r.get("config") or {}
+    if (config.get("noweb") or {}).get("markOnline") is False:
+        return False
+    codigo, r2 = _api("PUT", f"/api/sessions/{WAHA_SESION}",
+                      {"name": WAHA_SESION, "config": _config_invisible(config)}, timeout=60)
+    if codigo >= 400:
+        _cat("No se pudo quitar el «en línea» de WhatsApp", str(r2)[:300], ok=False)
+        return False
+    _cat("WhatsApp ya no aparece siempre «en línea»",
+         "La sesión se reinicia sola para aplicarlo; no hace falta volver a escanear el QR.")
+    return True
+
+
+def desconectado():
+    """Tras enviar, vuelve a marcar el número como «desconectado» (por si WhatsApp lo puso en línea)."""
+    try:
+        _api("POST", f"/api/{WAHA_SESION}/presence", {"presence": "offline"}, timeout=10)
+    except Exception:
+        pass
+
+
 def iniciar_sesion():
     codigo, r = _api("POST", f"/api/sessions/{WAHA_SESION}/start")
     if codigo == 404:
-        codigo, r = _api("POST", "/api/sessions", {"name": WAHA_SESION, "start": True})
+        codigo, r = _api("POST", "/api/sessions",
+                         {"name": WAHA_SESION, "start": True, "config": CONFIG_INVISIBLE})
     if codigo >= 400 and "already" not in str(r).lower():
         _cat("Error al iniciar la sesión de WhatsApp", str(r)[:300], ok=False)
         raise RuntimeError(f"WAHA respondió {codigo}: {str(r)[:300]}")
@@ -204,6 +246,7 @@ def enviar(config, telefono, texto):
                      {"session": WAHA_SESION, "chatId": f"{numero}@c.us", "text": texto}, timeout=60)
     if codigo >= 400:
         raise RuntimeError(f"WAHA no pudo enviar el mensaje ({codigo}): {str(r)[:300]}")
+    desconectado()
 
 
 # ---------------------------------------------------------------- vigilancia
@@ -215,6 +258,7 @@ class Vigilante(threading.Thread):
         super().__init__(daemon=True)
         self.intervalo = intervalo
         self.anterior = None
+        self.invisible = False  # se comprueba una vez por arranque del panel
 
     def run(self):
         while True:
@@ -229,6 +273,9 @@ class Vigilante(threading.Thread):
                         _cat("Cambio de estado", f"WAHA: {actual[0]} · WhatsApp: {actual[1]}",
                              ok=actual[1] == "WORKING")
                     self.anterior = actual
+                if actual == ("running", "WORKING") and not self.invisible:
+                    asegurar_invisible()
+                    self.invisible = True
             except Exception:
                 pass
             time.sleep(self.intervalo)
