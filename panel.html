@@ -1199,6 +1199,7 @@
   <p class="muted peq" id="dcSub" style="margin:4px 0 0"></p>
   <div id="dcTipos"></div>
   <div id="dcPrevio"></div>
+  <div id="dcLuz"></div>
   <div id="dcAjustes"><div class="vacio">Cargando…</div></div>
   <div class="pie"><button type="button" onclick="dlgCamara.close()">Cerrar</button></div>
 </dialog>
@@ -2707,6 +2708,8 @@ function controlesCam(sn) {
       <button type="button" class="c-abajo" title="Abajo" aria-label="Abajo" onpointerdown="empezarMover('${sn}', 'abajo', this, event)" onpointerup="pararMover()" onpointerleave="pararMover()" onpointercancel="pararMover()" oncontextmenu="return false">▼</button></div>` : "";
   const botones = [
     d.foco ? `<button type="button" class="${d.foco_on ? "boton-on" : ""}" onclick="accionCam('${sn}', 'foco', ${!d.foco_on}, this)">🔦 ${d.foco_on ? "Apagar foco" : "Encender foco"}</button>` : "",
+    ...(d.rapidos || []).map(r => `<button type="button" class="${r.on ? "boton-on" : ""}" aria-pressed="${r.on}" title="${r.on ? "Activado: pulsa para desactivarlo" : "Desactivado: pulsa para activarlo"}" onclick="rapidoCam('${sn}', '${r.clave}', ${!r.on}, this)">${esc(r.t)}: ${r.on ? "sí" : "no"}</button>`),
+    d.luz_auto_posible ? `<button type="button" class="${d.luz_auto ? "boton-on" : ""}" aria-pressed="${!!d.luz_auto}" title="De noche, el panel enciende el foco cuando la cámara detecta movimiento, por si ella no lo hace" onclick="accionCam('${sn}', 'luz_auto', ${!d.luz_auto}, this)">🤖 Foco automático del panel: ${d.luz_auto ? "sí" : "no"}</button>` : "",
     d.sirena ? `<button type="button" class="peligro" onclick="sirenaCam('${sn}', this)">🚨 Sirena</button>` : "",
     d.privacidad ? `<button type="button" onclick="apagarCam('${sn}', this)">🙈 Apagar cámara</button>` : "",
     d.modos?.length ? `<label class="interruptor" style="gap:6px">Modo <select onchange="accionCam('${sn}', 'modo', this.value, this)">${d.modos.map(m => `<option value="${m.v}" ${m.v === d.modo ? "selected" : ""}>${esc(m.t)}</option>`).join("")}</select></label>` : "",
@@ -2740,6 +2743,10 @@ async function accionCam(sn, que, valor, b) {
     setTimeout(async () => { await cargarCamara(null, true); if (DIRECTO === sn) { const c = $("ctl-" + sn); if (c) c.outerHTML = controlesCam(sn); } else pintarDirecto(); }, 2500);
   });
 }
+async function rapidoCam(sn, clave, on, b) {
+  if (clave === "motionDetection" && !on && !await confirmar("La cámara dejará de detectar movimiento: no habrá avisos ni grabaciones, y el foco no se encenderá al pasar.", {titulo: "Quitar la detección", boton: "Quitarla"})) return;
+  accionCam(sn, "rapido", {clave, on}, b);
+}
 async function sirenaCam(sn, b) {
   const d = camPorSerial(sn);
   if (!await confirmar(`La cámara «${d?.nombre}» hará sonar la sirena 10 segundos. Se oye mucho.`, {titulo: "Sirena", boton: "Hacer sonar", peligro: true})) return;
@@ -2766,11 +2773,34 @@ async function abrirAjustesCam(sn) {
   $("dcPrevio").innerHTML = `<label for="dcPrevioSel" style="margin-top:12px">Grabar antes del aviso</label>
     <select id="dcPrevioSel" onchange="guardarPrevioCam(this)">${[0, 5, 10, 15].map(s => `<option value="${s}" ${s === pv ? "selected" : ""}>${s ? `${s} segundos antes` : "No (el clip empieza con el aviso)"}</option>`).join("")}</select>
     <div class="ayuda">El clip empieza unos segundos antes de que salte el aviso, para no perderse lo que lo provocó. Para eso el servidor mantiene el directo de esta cámara siempre abierto y guarda en memoria los últimos segundos (no ocupa disco, pero gasta red: unos 3 a 7 GB al día de tráfico dentro de casa).</div>`;
+  $("dcLuz").innerHTML = d?.luz_auto_posible ? luzAutoHtml(d) : "";
   $("dcAjustes").innerHTML = '<div class="vacio">Cargando…</div>';
   $("dlgCamara").showModal();
   try { DC_AJ = (await api("GET", "/api/camara/ajustes/" + encodeURIComponent(sn))).resultado; }
   catch (e) { $("dcAjustes").innerHTML = `<div class="aviso">${esc(e.message)}</div>`; return; }
   pintarAjustesCam();
+}
+function luzAutoHtml(d) {
+  const u = CAMARA?.ubicacion || {};
+  return `<label style="margin-top:12px">Foco automático del panel</label>
+    <div class="ajc"><div><b>Encender el foco al detectar movimiento de noche</b><div class="muted peq">Por si la cámara no lo enciende ella sola. Se apaga pasado el «Tiempo encendido tras el movimiento». Si lo enciendes a mano, el panel no lo apaga.</div></div>
+      <input type="checkbox" ${d.luz_auto ? "checked" : ""} aria-label="Foco automático del panel" onchange="guardarLuzAutoCam(this)"></div>
+    <div class="ajc"><div><b>Ubicación de la casa</b><div class="muted peq">Para saber cuándo es de noche. ${u.puesta ? `Hoy: noche desde las ${esc(u.puesta)} hasta las ${esc(u.salida)} (con ${u.margen} min de margen a cada lado).` : ""}${u.defecto ? " Ahora usa el centro de España: pon la tuya para afinar (se saca de Google Maps: clic derecho en tu casa)." : ""}</div></div>
+      <span style="display:flex; gap:6px; align-items:center"><input id="dcLat" type="number" step="0.001" min="-66" max="66" value="${u.lat ?? ""}" style="width:84px" aria-label="Latitud"><input id="dcLon" type="number" step="0.001" min="-180" max="180" value="${u.lon ?? ""}" style="width:84px" aria-label="Longitud"><button type="button" onclick="guardarUbicacion(this)">Guardar</button></span></div>`;
+}
+async function guardarLuzAutoCam(el) {
+  el.disabled = true;
+  try { await api("POST", "/api/admin/camara/asignar", {serial: DC_SN, luz_auto: el.checked}); aviso(el.checked ? "✅ De noche, el panel encenderá el foco al detectar movimiento" : "Foco automático del panel desactivado"); cargarCamara(null, true); }
+  catch (e) { aviso("⚠️ " + e.message); el.checked = !el.checked; }
+  el.disabled = false;
+}
+async function guardarUbicacion(b) {
+  await conBoton(b, async () => {
+    const u = (await api("POST", "/api/admin/camara/ubicacion", {lat: +$("dcLat").value, lon: +$("dcLon").value})).resultado;
+    if (CAMARA) CAMARA.ubicacion = u;
+    $("dcLuz").innerHTML = luzAutoHtml(camPorSerial(DC_SN));
+    aviso(`✅ Guardada. Hoy es de noche desde las ${u.puesta} hasta las ${u.salida}`);
+  });
 }
 function pintarAjustesCam() {
   $("dcAjustes").innerHTML = `<label style="margin-top:14px">Ajustes de la cámara</label>` + DC_AJ.map(a => `<div class="ajc"><div><b>${esc(a.etiqueta)}</b>${a.ayuda ? `<div class="muted peq">${esc(a.ayuda)}</div>` : ""}</div>

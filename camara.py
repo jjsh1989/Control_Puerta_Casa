@@ -23,6 +23,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import cuentas
+import luz_auto
 import nuki_codigos as nk
 
 URL = os.environ.get("EUFY_URL", "ws://eufy:3000")
@@ -70,9 +71,14 @@ AJUSTES_CAM = [
     ("lightSettingsMotionTriggered", "Encender el foco con movimiento", ""),
     ("lightSettingsBrightnessMotion", "Brillo del foco con movimiento", ""),
     ("lightSettingsMotionTriggeredTimer", "Tiempo encendido tras el movimiento", ""),
+    ("lightSettingsBrightnessSchedule", "Brillo del foco por horario", "El brillo cuando el foco se enciende según el horario de la app de Eufy."),
     ("microphone", "Micrófono", ""),
     ("audioRecording", "Grabar sonido", ""),
+    ("speaker", "Altavoz", "Para hablar por la cámara y para la sirena."),
     ("speakerVolume", "Volumen del altavoz", ""),
+    ("recordingEndClipMotionStops", "Cortar la grabación cuando para el movimiento", "Si no, graba siempre la duración completa."),
+    ("recordingRetriggerInterval", "Espera entre grabaciones", "Segundos sin volver a grabar tras una grabación (0 = sin espera)."),
+    ("notificationType", "Tipo de notificación en la app de Eufy", ""),
     ("watermark", "Marca en la imagen", ""),
 ]
 TRADUCCIONES = {
@@ -84,10 +90,14 @@ TRADUCCIONES = {
     "Timestamp": "Fecha y hora", "Timestamp and Logo": "Fecha, hora y logo", "Off": "Nada",
     "30 sec.": "30 s", "1 min.": "1 min", "3 min.": "3 min", "5 min.": "5 min", "15 min.": "15 min",
     "Away": "Fuera de casa", "Home": "En casa", "Schedule": "Según horario de Eufy", "Disarmed": "Desactivado",
+    "Most Efficient": "Solo texto (la más rápida)", "Include Thumbnail": "Con miniatura", "Full Effect": "Completa (con imagen grande)",
     "Custom 1": "Personalizado 1", "Custom 2": "Personalizado 2", "Custom 3": "Personalizado 3", "Geofencing": "Por ubicación",
 }
 MODOS_OFRECIDOS = ("1", "0", "63", "2")  # En casa, Fuera, Desactivado, Según horario
 DIRECCIONES = {"izquierda": 1, "derecha": 2, "arriba": 3, "abajo": 4}
+# interruptores a la vista en la ficha de cada cámara (salen los que tenga)
+RAPIDOS = [("motionDetection", "🚶 Detección"), ("lightSettingsMotionTriggered", "💡 Foco con movimiento"),
+           ("autoNightvision", "🌙 Visión nocturna automática")]
 
 
 def _bytes(buf):
@@ -150,14 +160,33 @@ def ajustes_camara(serial):
     d = (ajustes_sistema().get("dispositivos") or {}).get(serial) or {}
     return {"cuenta": d.get("cuenta", cuentas.CUENTA_PRINCIPAL), "predeterminada": bool(d.get("predeterminada")),
             "movimiento": bool(d.get("movimiento")), "tipos": d.get("tipos"),  # tipos None = todos
-            "previo": int(d.get("previo") or 0)}
+            "previo": int(d.get("previo") or 0), "luz_auto": bool(d.get("luz_auto"))}
+
+
+def ubicacion():
+    """(latitud, longitud) de la casa para saber cuándo es de noche."""
+    u = ajustes_sistema().get("ubicacion") or {}
+    try:
+        return float(u["lat"]), float(u["lon"])
+    except (KeyError, TypeError, ValueError):
+        return luz_auto.UBICACION_DEFECTO
+
+
+def poner_ubicacion(lat, lon):
+    lat, lon = round(float(lat), 3), round(float(lon), 3)
+    if not (-66 <= lat <= 66 and -180 <= lon <= 180):
+        raise RuntimeError("Ubicación no válida (latitud entre -66 y 66, longitud entre -180 y 180).")
+    s = cuentas.leer_sistema()
+    s.setdefault("eufy", {})["ubicacion"] = {"lat": lat, "lon": lon}
+    cuentas.guardar_sistema(s)
+    return lat, lon
 
 
 def cuenta_de(serial):
     return ajustes_camara(serial)["cuenta"]
 
 
-def asignar(serial, cuenta=None, predeterminada=None, movimiento=None, tipos=None, previo=None):
+def asignar(serial, cuenta=None, predeterminada=None, movimiento=None, tipos=None, previo=None, luz_auto=None):
     s = cuentas.leer_sistema()
     disp = s.setdefault("eufy", {}).setdefault("dispositivos", {})
     d = disp.setdefault(serial, {"cuenta": cuentas.CUENTA_PRINCIPAL})
@@ -166,6 +195,10 @@ def asignar(serial, cuenta=None, predeterminada=None, movimiento=None, tipos=Non
         d["predeterminada"] = False  # al cambiar de casa deja de ser la predeterminada de la anterior
     if movimiento is not None:
         d["movimiento"] = bool(movimiento)
+    if luz_auto is not None:
+        d["luz_auto"] = bool(luz_auto)
+        if not luz_auto and "FOCO" in globals():
+            FOCO.manual(serial)
     if previo is not None:
         if int(previo) not in PREVIOS_VALIDOS:
             raise RuntimeError("Segundos antes del aviso no válidos.")
@@ -728,6 +761,8 @@ class Cliente(threading.Thread):
             self._enviar({"messageId": f"_props:{sn}", "command": "device.get_properties", "serialNumber": sn})
         elif nombre in EVENTOS and e.get("state", True):
             threading.Thread(target=self._procesar_evento, args=(sn, EVENTOS[nombre]), daemon=True).start()
+            if EVENTOS[nombre] in luz_auto.TIPOS:
+                threading.Thread(target=foco_por_movimiento, args=(sn,), daemon=True).start()
 
     # ---------- fotos y clips
     def esperar_foto(self, sn, desde, segundos=10):
@@ -1037,6 +1072,33 @@ class Conversion:
 
 
 CLIENTE = Cliente()
+
+
+# ---------------------------------------------------------------- foco encendido por el panel de noche
+
+def _poner_foco(sn, encendido):
+    CLIENTE.comando("device.set_property", serialNumber=sn, name="light", value=bool(encendido))
+
+
+def _segundos_foco(sn):
+    try:
+        return int(CLIENTE.props.get(sn, {}).get("lightSettingsMotionTriggeredTimer") or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
+FOCO = luz_auto.Foco(lambda sn: _poner_foco(sn, True), lambda sn: _poner_foco(sn, False),
+                     lambda sn: bool(CLIENTE.props.get(sn, {}).get("light")), _segundos_foco,
+                     log=lambda t: nk.log(f"Eufy: {t}"))
+
+
+def foco_por_movimiento(sn, ahora=None):
+    """De noche, si la cámara tiene «Foco automático del panel», enciende su foco al detectar movimiento."""
+    if not ajustes_camara(sn)["luz_auto"] or not _escribible(sn, "light"):
+        return False
+    if not luz_auto.es_de_noche(ahora, ubicacion()):
+        return False
+    return FOCO.movimiento(sn)
 
 
 def _es_clave(trozo, hevc):
@@ -1403,7 +1465,19 @@ def estado():
         "captcha": c.captcha, "pide_codigo": c.pide_codigo,
         "dispositivos": [{"serial": sn, **d, **ajustes_camara(sn), **capacidades(sn)} for sn, d in c.dispositivos.items()],
         "sin_casa": SIN_CASA,
+        "ubicacion": texto_ubicacion(),
     }
+
+
+def texto_ubicacion(ahora=None):
+    """Ubicación de la casa y las horas de noche de hoy, para enseñarlas en los ajustes."""
+    lat, lon = ubicacion()
+    ahora = ahora or datetime.now().astimezone()
+    s = luz_auto.sol(ahora.date(), lat, lon)
+    d = {"lat": lat, "lon": lon, "defecto": "ubicacion" not in ajustes_sistema(), "margen": luz_auto.MARGEN_MIN}
+    if s:
+        d["salida"], d["puesta"] = (x.astimezone(ahora.tzinfo).strftime("%H:%M") for x in s)
+    return d
 
 
 class Limpieza(threading.Thread):
@@ -1452,6 +1526,8 @@ def capacidades(sn):
         "modos": modos, "modo": ep.get("guardMode"), "estacion": est, "sd": sd,
         "tipos_posibles": [t for t, prop in TIPOS_DETECCION if prop in p],
         "n_ajustes": sum(1 for k, _, _ in AJUSTES_CAM if _escribible(sn, k)),
+        "rapidos": [{"clave": k, "t": t, "on": bool(p.get(k))} for k, t in RAPIDOS if _escribible(sn, k)],
+        "luz_auto_posible": _escribible(sn, "light"),
     }
 
 
@@ -1515,8 +1591,19 @@ def accion(sn, que, valor=None):
         CLIENTE.comando("device.reset_alarm", serialNumber=sn)
         return f"Sirena de «{nombre}» parada"
     if que == "foco" and cap["foco"]:
+        FOCO.manual(sn)  # encendido o apagado a mano: el panel deja de apagarlo solo
         guardar_ajuste(sn, "light", bool(valor))
         return f"Foco de «{nombre}» {'encendido' if valor else 'apagado'}"
+    if que == "rapido":
+        clave, on = (valor or {}).get("clave"), bool((valor or {}).get("on"))
+        r = next((x for x in cap["rapidos"] if x["clave"] == clave), None)
+        if not r:
+            raise RuntimeError("Esta cámara no tiene ese ajuste.")
+        guardar_ajuste(sn, clave, on)
+        return f"«{nombre}»: {r['t'].split(' ', 1)[1]} → {'sí' if on else 'no'}"
+    if que == "luz_auto" and cap["luz_auto_posible"]:
+        asignar(sn, luz_auto=bool(valor))
+        return f"«{nombre}»: foco automático del panel {'activado' if valor else 'desactivado'}"
     if que == "privacidad" and cap["privacidad"]:
         guardar_ajuste(sn, "enabled", not bool(valor))  # privacidad = cámara apagada
         return f"Cámara «{nombre}» {'apagada' if valor else 'encendida'}"

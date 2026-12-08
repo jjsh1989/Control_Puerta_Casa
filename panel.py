@@ -1256,9 +1256,9 @@ class Manejador(BaseHTTPRequestHandler):
             if datos.get("serial") not in camara.CLIENTE.dispositivos:
                 raise RuntimeError("Cámara no encontrada.")
             camara.asignar(datos["serial"], datos.get("cuenta"), datos.get("predeterminada"), datos.get("movimiento"),
-                           datos.get("tipos"), datos.get("previo"))
+                           datos.get("tipos"), datos.get("previo"), datos.get("luz_auto"))
             nk.registrar("Cámara configurada", camara.CLIENTE.dispositivos[datos["serial"]]["nombre"],
-                         ", ".join(f"{k}: {datos[k]}" for k in ("cuenta", "predeterminada", "movimiento", "tipos", "previo") if k in datos))
+                         ", ".join(f"{k}: {datos[k]}" for k in ("cuenta", "predeterminada", "movimiento", "tipos", "previo", "luz_auto") if k in datos))
             return self._ok()
         if ruta == "/api/admin/camara/ajuste":
             sn = datos.get("serial")
@@ -1268,6 +1268,10 @@ class Manejador(BaseHTTPRequestHandler):
             etq = next((e for k, e, _ in camara.AJUSTES_CAM if k == datos.get("clave")), datos.get("clave"))
             nk.registrar("Ajuste de cámara", camara.CLIENTE.dispositivos[sn]["nombre"], f"{etq}: {v}")
             return self._ok()
+        if ruta == "/api/admin/camara/ubicacion":
+            lat, lon = camara.poner_ubicacion(datos.get("lat"), datos.get("lon"))
+            nk.registrar("Ubicación de la casa (foco automático)", s.get("nombre") or s["usuario"], f"{lat}, {lon}")
+            return self._ok(camara.texto_ubicacion())
         if ruta == "/api/admin/camara/dias":
             if datos.get("dias") is not None:
                 camara.poner_dias_guardar(datos.get("dias"))

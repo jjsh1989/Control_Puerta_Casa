@@ -302,3 +302,46 @@ def whatsapp_invisible():
     waha.enviar({}, "+34 600 000 000", "hola")
     obs["envio"] = [(m, r, c) for m, r, c in llamadas]
     return obs
+
+
+# ---------------------------------------------------------------- foco automático del panel
+
+def foco_automatico():
+    """Con la opción activada, de noche el panel enciende el foco al detectar movimiento; de día o sin la
+    opción, no. Los interruptores rápidos solo cambian los ajustes permitidos."""
+    from datetime import datetime, timedelta, timezone
+    import camara
+    sn = "CAMARAFICTICIA01"
+    c = camara.CLIENTE
+    c.dispositivos[sn] = {"nombre": "Calle", "camara": True}
+    c.props[sn] = {"light": False, "lightSettingsMotionTriggeredTimer": 60, "motionDetection": True,
+                   "autoNightvision": True, "enabled": True}
+    c.meta[sn] = {k: {"writeable": True, "type": "boolean"} for k in ("light", "motionDetection", "autoNightvision", "enabled")}
+    c.meta[sn]["lightSettingsMotionTriggeredTimer"] = {"writeable": True, "type": "number"}
+    ordenes = []
+
+    def comando(orden, **k):
+        ordenes.append((orden, k.get("name"), k.get("value")))
+        if orden == "device.set_property":
+            c.props[sn][k["name"]] = k["value"]
+    c.comando = comando
+    camara.FOCO._esperar = lambda sn: None
+    noche = datetime(2026, 12, 8, 22, tzinfo=timezone.utc)
+    dia = datetime(2026, 12, 8, 12, tzinfo=timezone.utc)
+    obs = {"sin_opcion": camara.foco_por_movimiento(sn, noche)}
+    camara.asignar(sn, luz_auto=True)
+    camara.poner_ubicacion(36.72, -4.42)
+    obs["de_dia"] = camara.foco_por_movimiento(sn, dia)
+    obs["de_noche"] = camara.foco_por_movimiento(sn, noche)
+    obs["ordenes"] = list(ordenes)
+    obs["ubicacion"] = camara.texto_ubicacion(datetime(2026, 12, 8, 12, tzinfo=timezone(timedelta(hours=1))))
+    obs["rapidos"] = camara.capacidades(sn)["rapidos"]
+    obs["texto"] = camara.accion(sn, "rapido", {"clave": "autoNightvision", "on": False})
+    try:
+        camara.accion(sn, "rapido", {"clave": "enabled", "on": False})
+        obs["no_permitido"] = "aceptado"
+    except RuntimeError as e:
+        obs["no_permitido"] = str(e)
+    obs["manual"] = camara.accion(sn, "foco", False)
+    obs["pendiente"] = sn in camara.FOCO.apagar_en
+    return obs
