@@ -2744,7 +2744,8 @@ async function accionCam(sn, que, valor, b) {
   });
 }
 async function rapidoCam(sn, clave, on, b) {
-  if (clave === "motionDetection" && !on && !await confirmar("La cámara dejará de detectar movimiento: no habrá avisos ni grabaciones, y el foco no se encenderá al pasar.", {titulo: "Quitar la detección", boton: "Quitarla"})) return;
+  if (clave === "motionDetection" && !on && !await confirmar("La cámara dejará de detectar movimiento: no habrá avisos ni grabaciones, y el foco no se encenderá al pasar (la cámara también quita «Foco con movimiento»).", {titulo: "Quitar la detección", boton: "Quitarla"})) return;
+  aviso("Enviando a la cámara… espera a que lo confirme (hasta medio minuto)");
   accionCam(sn, "rapido", {clave, on}, b);
 }
 async function sirenaCam(sn, b) {

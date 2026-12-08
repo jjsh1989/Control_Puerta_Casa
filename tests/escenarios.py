@@ -345,3 +345,46 @@ def foco_automatico():
     obs["manual"] = camara.accion(sn, "foco", False)
     obs["pendiente"] = sn in camara.FOCO.apagar_en
     return obs
+
+
+def camara_sin_confirmar():
+    """Una cámara con mala conexión recibe la orden pero no siempre la aplica: el panel la repite una vez,
+    avisa si no la confirma y cuenta los cambios que la cámara hace por su cuenta."""
+    import camara
+    camara.ESPERA_CONFIRMAR = 0.3
+    sn = "CAMARAFICTICIA02"
+    c = camara.CLIENTE
+    c.dispositivos[sn] = {"nombre": "Calle", "camara": True}
+    c.props[sn] = {"light": False, "motionDetection": True, "lightSettingsMotionTriggered": True, "autoNightvision": True}
+    c.meta[sn] = {k: {"writeable": True, "type": "boolean"} for k in c.props[sn]}
+    ordenes, ignorar = [], {"n": 0}
+
+    def comando(orden, **k):
+        ordenes.append(k.get("name"))
+        if ignorar["n"] > 0:
+            ignorar["n"] -= 1  # la cámara la recibe pero no la aplica
+            return {}
+        c.props[sn][k["name"]] = k["value"]
+        if k["name"] == "motionDetection" and not k["value"]:
+            c.props[sn]["lightSettingsMotionTriggered"] = False  # como la cámara real
+    c.comando = comando
+    obs = {}
+    ignorar["n"] = 1
+    obs["segunda_vez"] = camara.accion(sn, "rapido", {"clave": "autoNightvision", "on": False})
+    obs["ordenes_segunda"] = list(ordenes)
+    ignorar["n"] = 5
+    try:
+        camara.accion(sn, "rapido", {"clave": "autoNightvision", "on": True})
+        obs["nunca"] = "aceptado"
+    except RuntimeError as e:
+        obs["nunca"] = str(e)
+    obs["valor_tras_fallo"] = c.props[sn]["autoNightvision"]
+    ignorar["n"] = 0
+    obs["deteccion"] = camara.accion(sn, "rapido", {"clave": "motionDetection", "on": False})
+    ignorar["n"] = 5
+    try:
+        camara.accion(sn, "foco", True)
+        obs["foco"] = "aceptado"
+    except RuntimeError as e:
+        obs["foco"] = str(e)
+    return obs

@@ -85,5 +85,21 @@ class FocoEnLaCamara(unittest.TestCase):
         self.assertFalse(o["pendiente"], "al tocar el foco a mano, el panel deja de apagarlo solo")
 
 
+class CamaraConMalaConexion(unittest.TestCase):
+    def test_confirmar_los_cambios(self):
+        from instalacion import Instalacion, comprobar_requisitos
+        comprobar_requisitos()
+        inst = Instalacion()
+        self.addCleanup(inst.borrar)
+        o = inst.ejecutar("camara_sin_confirmar")
+        self.assertIn("Visión nocturna automática → no", o["segunda_vez"], "a la segunda la aplica")
+        self.assertEqual(o["ordenes_segunda"], ["autoNightvision", "autoNightvision"], "se repite una sola vez")
+        self.assertIn("no la ha aplicado", o["nunca"], "si no la confirma, se avisa en vez de darla por hecha")
+        self.assertIs(o["valor_tras_fallo"], False)
+        self.assertIn("Detección → no", o["deteccion"])
+        self.assertIn("también ha cambiado: Foco con movimiento → no", o["deteccion"])
+        self.assertIn("no la ha aplicado", o["foco"])
+
+
 if __name__ == "__main__":
     unittest.main()

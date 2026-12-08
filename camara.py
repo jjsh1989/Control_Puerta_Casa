@@ -1077,7 +1077,8 @@ CLIENTE = Cliente()
 # ---------------------------------------------------------------- foco encendido por el panel de noche
 
 def _poner_foco(sn, encendido):
-    CLIENTE.comando("device.set_property", serialNumber=sn, name="light", value=bool(encendido))
+    if not poner_confirmado(sn, "light", bool(encendido)):
+        raise RuntimeError("la cámara no ha confirmado el cambio del foco")
 
 
 def _segundos_foco(sn):
@@ -1569,6 +1570,27 @@ def guardar_ajuste(sn, clave, valor):
     return valor
 
 
+ESPERA_CONFIRMAR = 12  # segundos que se espera a que la cámara confirme un cambio antes de repetir la orden
+
+
+def poner_confirmado(sn, clave, valor, intentos=2):
+    """Cambia un ajuste y espera a que la cámara lo confirme. Algunas cámaras (con mala conexión) reciben
+    la orden pero no siempre la aplican: se repite una vez. Devuelve True si la cámara lo ha confirmado."""
+    for _ in range(intentos):
+        v = guardar_ajuste(sn, clave, valor)
+        fin = time.time() + ESPERA_CONFIRMAR
+        while time.time() < fin:
+            if CLIENTE.props.get(sn, {}).get(clave) == v:
+                return True
+            time.sleep(0.3)
+    return False
+
+
+def _sin_confirmar(nombre):
+    return RuntimeError(f"«{nombre}» ha recibido la orden pero no la ha aplicado. La conexión con esta cámara "
+                        "falla a menudo: inténtalo otra vez en un rato.")
+
+
 def accion(sn, que, valor=None):
     """Órdenes directas: mover, sirena, foco, apagar/encender, modo, calibrar."""
     if sn not in CLIENTE.dispositivos:
@@ -1592,15 +1614,22 @@ def accion(sn, que, valor=None):
         return f"Sirena de «{nombre}» parada"
     if que == "foco" and cap["foco"]:
         FOCO.manual(sn)  # encendido o apagado a mano: el panel deja de apagarlo solo
-        guardar_ajuste(sn, "light", bool(valor))
+        if not poner_confirmado(sn, "light", bool(valor)):
+            raise _sin_confirmar(nombre)
         return f"Foco de «{nombre}» {'encendido' if valor else 'apagado'}"
     if que == "rapido":
         clave, on = (valor or {}).get("clave"), bool((valor or {}).get("on"))
         r = next((x for x in cap["rapidos"] if x["clave"] == clave), None)
         if not r:
             raise RuntimeError("Esta cámara no tiene ese ajuste.")
-        guardar_ajuste(sn, clave, on)
-        return f"«{nombre}»: {r['t'].split(' ', 1)[1]} → {'sí' if on else 'no'}"
+        antes = {x["clave"]: x["on"] for x in cap["rapidos"]}
+        if not poner_confirmado(sn, clave, on):
+            raise _sin_confirmar(nombre)
+        texto = f"«{nombre}»: {r['t'].split(' ', 1)[1]} → {'sí' if on else 'no'}"
+        # la cámara a veces cambia otros a la vez (sin detección no hay foco con movimiento)
+        otros = [f"{x['t'].split(' ', 1)[1]} → {'sí' if x['on'] else 'no'}" for x in capacidades(sn)["rapidos"]
+                 if x["clave"] != clave and antes.get(x["clave"]) != x["on"]]
+        return texto + (f" (la cámara también ha cambiado: {', '.join(otros)})" if otros else "")
     if que == "luz_auto" and cap["luz_auto_posible"]:
         asignar(sn, luz_auto=bool(valor))
         return f"«{nombre}»: foco automático del panel {'activado' if valor else 'desactivado'}"
