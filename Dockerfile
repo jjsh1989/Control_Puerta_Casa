@@ -1,6 +1,9 @@
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 TZ=Europe/Madrid
+# Menos memoria: glibc abre una reserva de memoria por hilo (el panel usa muchos: directo, avisos…)
+# y la memoria queda repartida y sin devolver. Con 2 reservas el consumo es mucho más estable.
+ENV MALLOC_ARENA_MAX=2
 RUN pip install --no-cache-dir "cryptography==43.0.3" "websocket-client==1.8.0" "paho-mqtt==2.1.0" \
     && apt-get update && apt-get install -y --no-install-recommends tzdata ffmpeg \
     && rm -rf /var/lib/apt/lists/* \
@@ -8,6 +11,8 @@ RUN pip install --no-cache-dir "cryptography==43.0.3" "websocket-client==1.8.0" 
 
 WORKDIR /app
 COPY alertas.py bateria.py bot_puerta.py camara.py copias.py cuentas.py dispositivos.py extras.py ha.py latido.py luz_auto.py nuki_codigos.py nuki_extra.py telegram.py waha.py panel.py panel.html ./
+# Compilado ahora: con el disco de solo lectura del contenedor, si no, se compilaría en cada arranque
+RUN python -m compileall -q /app
 RUN mkdir -p /app/datos && chown -R puerta:puerta /app/datos
 
 USER puerta

@@ -17,7 +17,6 @@ Con varias cuentas, añade --cuenta <id> (por defecto «principal»). «rotar» 
 --cuenta renueva todas las cuentas.
 """
 
-import argparse
 import base64
 import json
 import os
@@ -1326,6 +1325,7 @@ def cmd_probar_whatsapp(config, nuki, args):
 
 
 def main():
+    import argparse  # solo para la línea de órdenes: el panel no lo necesita
     p = argparse.ArgumentParser(description="Códigos semanales Nuki + WhatsApp")
     p.add_argument("--simular", action="store_true",
                    help="no cambia nada en Nuki ni envía mensajes; solo muestra qué haría")
