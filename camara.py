@@ -100,6 +100,11 @@ RAPIDOS = [("motionDetection", "🚶 Detección"), ("lightSettingsMotionTriggere
            ("autoNightvision", "🌙 Visión nocturna automática")]
 
 
+def _es_audio(crudo):
+    """¿Es un trozo de sonido del directo? El nombre del evento va al principio, antes de los datos."""
+    return '"livestream audio data"' in crudo[:300]
+
+
 def _bytes(buf):
     if isinstance(buf, dict) and isinstance(buf.get("data"), list):
         return bytes(buf["data"])
@@ -265,17 +270,23 @@ def _actualizar_evento(cuenta, ident, **cambios):
     ruta.write_text("\n".join(lineas) + "\n", encoding="utf-8")
 
 
-def leer_eventos(cuenta, limite=50):
+def _eventos_al_reves(cuenta, limite):
+    """Los últimos «limite» eventos, del más nuevo al más antiguo, leyendo el fichero desde el final
+    (no se carga entero). Las líneas dañadas cuentan para el límite, pero no se devuelven."""
     ruta = carpeta(cuenta) / "eventos.jsonl"
-    if not ruta.exists():
-        return []
-    salida = []
-    for l in ruta.read_text(encoding="utf-8").splitlines()[-limite:]:
+    if not ruta.exists() or limite <= 0:
+        return
+    for n, (_, l) in enumerate(nk._lineas_al_reves(ruta), 1):
         try:
-            salida.append(json.loads(l))
+            yield json.loads(l)
         except ValueError:
             pass
-    return list(reversed(salida))
+        if n >= limite:
+            return
+
+
+def leer_eventos(cuenta, limite=50):
+    return list(_eventos_al_reves(cuenta, limite))
 
 
 _CANDADO_EVENTOS = threading.Lock()
@@ -418,7 +429,7 @@ def _marcar_semanal_hecho():
 
 
 def evento(cuenta, ident):
-    return next((e for e in leer_eventos(cuenta, 2000) if e.get("id") == ident), None)
+    return next((e for e in _eventos_al_reves(cuenta, 2000) if e.get("id") == ident), None)
 
 
 def ruta_archivo(cuenta, nombre):
@@ -614,7 +625,11 @@ class Cliente(threading.Thread):
                     time.sleep(15)
                     continue
             try:
-                self.ws = websocket.create_connection(URL, timeout=15)
+                # Sin la comprobación UTF-8 de websocket-client: está escrita en Python y recorre byte a byte
+                # cada mensaje (el directo llega como listas de números en JSON, cientos de KB por segundo).
+                # recv() decodifica igualmente el texto con el decodificador de Python (en C), que también
+                # rechaza un UTF-8 no válido.
+                self.ws = websocket.create_connection(URL, timeout=15, skip_utf8_validation=True)
                 self.conectado, self.error, espera = True, "", 5
                 self.ws.settimeout(60)
                 while True:
@@ -625,6 +640,8 @@ class Cliente(threading.Thread):
                         continue
                     if not crudo:
                         break
+                    if _es_audio(crudo):
+                        continue  # el sonido del directo no se usa: ni se lee como JSON
                     self._mensaje(json.loads(crudo))
             except Exception as e:
                 if self.conectado:
@@ -873,7 +890,7 @@ class Cliente(threading.Thread):
             self.salir(sn, recibir)
             if len(c["datos"]) < 2000:
                 return None
-            return _a_mp4(bytes(c["datos"]), c["meta"])
+            return _a_mp4(c["datos"], c["meta"])
         except Exception as e:
             nk.log(f"Eufy: no se pudo grabar el clip ({e})")
             self.salir(sn, recibir)
@@ -1308,22 +1325,29 @@ class Memoria(threading.Thread):
             return None
         antes = [i for i in claves if lista[i][0] <= inicio]
         primero = antes[-1] if antes else claves[0]
-        datos = b"".join(t[1] for t in lista[primero:] if t[0] <= fin + 0.5)
-        if len(datos) < 2000:
+        trozos = [t[1] for t in lista[primero:] if t[0] <= fin + 0.5]
+        del lista
+        if sum(map(len, trozos)) < 2000:
             return None
-        return _a_mp4(datos, self.meta.get(sn) or {})
+        return _a_mp4(trozos, self.meta.get(sn) or {})
 
 
 MEMORIA = Memoria()
 
 
 def _a_mp4(crudo, meta):
+    """«crudo»: el vídeo de la cámara, en un solo bloque (bytes/bytearray) o en una lista de trozos.
+    Los trozos se escriben uno tras otro al fichero: no se juntan antes en memoria."""
     codec = str(meta.get("videoCodec", "H264")).upper()
     formato = "hevc" if codec in ("H265", "HEVC", "1") else "h264"
     fps = int(meta.get("videoFPS") or 15) or 15
     with tempfile.TemporaryDirectory() as d:
         entrada, salida = Path(d) / f"in.{formato}", Path(d) / "out.mp4"
-        entrada.write_bytes(crudo)
+        with open(entrada, "wb") as f:
+            if isinstance(crudo, (bytes, bytearray, memoryview)):
+                f.write(crudo)
+            else:
+                f.writelines(crudo)
         orden = ["ffmpeg", "-y", "-loglevel", "error", "-f", formato, "-framerate", str(fps), "-i", str(entrada),
                  "-c:v", "copy", "-movflags", "+faststart"]
         if formato == "hevc":

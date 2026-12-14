@@ -29,7 +29,6 @@ import os
 import secrets
 import shutil
 import sys
-import tarfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -182,6 +181,7 @@ def poner_clave(password):
 
 def _empaquetar():
     import cuentas
+    import tarfile  # se carga al hacer o leer una copia, no con el panel
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for p in sorted(DATOS.iterdir()):
@@ -373,6 +373,7 @@ def _descifrar(contenido, password=None, clave=None):
 
 def validar(tar_gz):
     """Comprueba que lo descifrado es una copia completa y coherente. Devuelve un resumen."""
+    import tarfile
     from cryptography.fernet import Fernet, InvalidToken
     try:
         tar = tarfile.open(fileobj=io.BytesIO(tar_gz), mode="r:gz")
@@ -448,6 +449,7 @@ def restaurar(ruta, password, destino=CARPETA):
     4) aparta lo que había y pone lo nuevo. Si algo falla, devuelve lo que había a su sitio.
     Lo anterior queda en «.antes-de-restaurar-…» dentro de cada carpeta, por si hay que volver.
     Las fotos, clips y copias del servidor (no van en la copia) se quedan donde están."""
+    import tarfile
     tar_gz = _descifrar(Path(ruta).read_bytes(), password)
     resumen = validar(tar_gz)
     destino = Path(destino)

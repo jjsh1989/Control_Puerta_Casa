@@ -8,11 +8,8 @@
   vuelve a subir claramente (pilas cambiadas o recargada).
 """
 import re
-import smtplib
 import time
 from datetime import datetime
-from email.message import EmailMessage
-from email.utils import formatdate, make_msgid
 
 import cuentas
 import nuki_codigos as nk
@@ -111,6 +108,10 @@ def enviar_correo(destinos, asunto, texto):
     if not destinos:
         raise RuntimeError("No hay ningún correo de destino.")
     password = cuentas.boveda_leer(CLAVE_SMTP_PASSWORD, cuentas.CUENTA_SISTEMA)
+    # Se cargan solo al mandar un correo (pocas veces): así no ocupan memoria el resto del tiempo
+    import smtplib
+    from email.message import EmailMessage
+    from email.utils import formatdate, make_msgid
     m = EmailMessage()
     m["From"] = s["remitente"] or s["usuario"]
     m["To"] = ", ".join(destinos)

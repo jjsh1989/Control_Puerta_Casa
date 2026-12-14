@@ -10,6 +10,7 @@ Variables de entorno (en Docker las pone docker-compose.yml):
   PANEL_HOSTS      nombres extra permitidos, separados por comas (además de localhost y *.ts.net)
 """
 
+import gzip
 import hashlib
 import json
 import os
@@ -41,7 +42,12 @@ nk.ORIGEN = "panel"
 ESCUCHAR = os.environ.get("PANEL_ESCUCHAR", "127.0.0.1")
 PUERTO = int(os.environ.get("PANEL_PUERTO", "8765"))
 HOSTS_EXTRA = {h.strip().lower() for h in os.environ.get("PANEL_HOSTS", "").split(",") if h.strip()}
-HTML = (Path(__file__).resolve().parent / "panel.html").read_text(encoding="utf-8")
+# La página se guarda ya codificada (y comprimida): no se vuelve a convertir en cada visita.
+HTML = (Path(__file__).resolve().parent / "panel.html").read_bytes()
+HTML_GZ = gzip.compress(HTML, 9, mtime=0)
+CSP_PANEL = ("default-src 'self'; img-src 'self' data:; "
+             "media-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
+             "connect-src 'self'; frame-ancestors 'none'")
 
 INACTIVIDAD_MAX = 12 * 3600          # tope absoluto de una sesión sin uso
 INACTIVIDAD_OPCIONES = (5, 15, 30, 60, 240)   # minutos que puede elegir cada usuario
@@ -484,19 +490,27 @@ class Manejador(BaseHTTPRequestHandler):
                 fin = min(int(m.group(2)), tamano - 1) if m.group(2) else tamano - 1
             else:
                 inicio = max(0, tamano - int(m.group(2)))
-        with open(ruta, "rb") as f:
-            f.seek(inicio)
-            datos = f.read(fin - inicio + 1)
+        largo = fin - inicio + 1
+        if largo < 0:  # rango imposible: como antes, se manda desde «inicio» hasta el final
+            largo = max(0, tamano - inicio)
         self.send_response(206 if m else 200)
         self.send_header("Content-Type", tipo)
         self.send_header("Accept-Ranges", "bytes")
         if m:
             self.send_header("Content-Range", f"bytes {inicio}-{fin}/{tamano}")
-        self.send_header("Content-Length", str(len(datos)))
+        self.send_header("Content-Length", str(largo))
         self.send_header("Cache-Control", "private, max-age=86400")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
-        self.wfile.write(datos)
+        # Por bloques: un clip de varios MB no se carga entero en memoria por cada petición
+        with open(ruta, "rb") as f:
+            f.seek(inicio)
+            while largo > 0:
+                bloque = f.read(min(65536, largo))
+                if not bloque:
+                    break
+                self.wfile.write(bloque)
+                largo -= len(bloque)
 
     def _directo(self, sn):
         """Vídeo en directo como MJPEG (multipart/x-mixed-replace): el navegador lo pinta en un <img>."""
@@ -598,10 +612,10 @@ class Manejador(BaseHTTPRequestHandler):
             return self._error(400, "Petición no válida")
 
         if metodo == "GET" and ruta in ("/", "/index.html"):
-            return self._responder(200, HTML, "text/html", {
-                "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; "
-                                           "media-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
-                                           "connect-src 'self'; frame-ancestors 'none'"})
+            cabeceras = {"Content-Security-Policy": CSP_PANEL, "Vary": "Accept-Encoding"}
+            if "gzip" in self.headers.get("Accept-Encoding", ""):
+                return self._responder(200, HTML_GZ, "text/html", {**cabeceras, "Content-Encoding": "gzip"})
+            return self._responder(200, HTML, "text/html", cabeceras)
         if ruta == "/api/yo":
             return self._yo()
         if metodo == "POST" and ruta == "/api/entrar":
