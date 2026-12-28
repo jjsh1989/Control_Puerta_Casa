@@ -49,6 +49,19 @@ class WhatsAppCaido(Base):
         self.assertEqual(o["vuelve"], ["✅ WhatsApp vuelve a funcionar. Ha estado caído 1 d 1 h."])
 
 
+    def test_reinicio(self):
+        o = self.i.ejecutar("whatsapp_se_reinicia")
+        self.assertEqual(o["corte"], [[], []])
+        self.assertEqual(o["se_arregla"], [["reiniciar"], []], "si se arregla solo, no molesta")
+        self.assertEqual(o["sesion_parada"], [["reiniciar", "sesion"], []])
+        for caso in ("no_basta", "docker_falla"):
+            self.assertEqual((o[caso][0], len(o[caso][1])), (["reiniciar"], 1), caso)
+            self.assertIn("ya lo ha reiniciado", o[caso][1][0])
+        for caso in ("qr", "parado_a_proposito"):
+            self.assertEqual((o[caso][0], len(o[caso][1])), ([], 1), caso)
+            self.assertNotIn("ya lo ha reiniciado", o[caso][1][0])
+
+
 class Hilos(Base):
     def test_no_se_pierden_cambios(self):
         o = self.i.ejecutar("cambios_a_la_vez")

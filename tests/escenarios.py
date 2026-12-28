@@ -349,6 +349,49 @@ def whatsapp_caido():
     return r
 
 
+def whatsapp_se_reinicia():
+    """A los 10 minutos lo reinicia una sola vez; solo avisa si no basta."""
+    import copias
+    import extras
+    import waha
+    cuentas.crear_cuenta("Casa")
+    textos, acciones, contenedor, falla = [], [], ["running"], [False]
+    copias.avisar_admins = lambda t: textos.append(t) or 1
+
+    def accion(a):
+        acciones.append(a)
+        if falla[0]:
+            raise RuntimeError("Docker no responde")
+    waha.accion_contenedor = accion
+    waha.iniciar_sesion = lambda: acciones.append("sesion")
+    waha.estado_contenedor = lambda: contenedor[0]
+    t0 = 1_800_000_000
+
+    def caida(*pasos):
+        """pasos: (minuto, estado). Empieza y termina funcionando."""
+        textos.clear()
+        acciones.clear()
+        for minuto, estado in ((0, "WORKING"), *pasos):
+            extras.revisar_whatsapp(estado, t0 + minuto * 60)
+            try:
+                extras.arreglar_whatsapp(estado, t0 + minuto * 60)
+            except RuntimeError:
+                pass
+        r = [list(acciones), list(textos)]
+        extras.revisar_whatsapp("WORKING", t0 + 90000)
+        return r
+    r = {"corte": caida((1, "STARTING"), (9, "STARTING"), (10, "WORKING")),
+         "se_arregla": caida((1, "STARTING"), (11, "FAILED"), (12, "WORKING")),
+         "sesion_parada": caida((1, "STARTING"), (11, "FAILED"), (12, "STOPPED"), (13, "WORKING")),
+         "no_basta": caida((1, "FAILED"), (11, "FAILED"), (12, "STARTING"), (16, "STARTING"), (40, "FAILED")),
+         "qr": caida((1, "SCAN_QR_CODE"), (11, "SCAN_QR_CODE"), (16, "SCAN_QR_CODE"))}
+    contenedor[0] = "exited"
+    r["parado_a_proposito"] = caida((1, "NO_RESPONDE"), (11, "NO_RESPONDE"), (16, "NO_RESPONDE"))
+    contenedor[0], falla[0] = "running", True
+    r["docker_falla"] = caida((1, "FAILED"), (11, "STARTING"), (12, "STARTING"), (16, "STARTING"))
+    return r
+
+
 def foco_automatico():
     """Con la opción activada, de noche el panel enciende el foco al detectar movimiento; de día o sin la
     opción, no. Los interruptores rápidos solo cambian los ajustes permitidos."""

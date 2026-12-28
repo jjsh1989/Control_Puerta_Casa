@@ -220,6 +220,7 @@ class _Salud:
             self.eufy_caido = None
 
 
+WHATSAPP_REINICIAR = 10 * 60     # segundos sin funcionar antes de reiniciarlo (una vez por caída)
 WHATSAPP_CAIDO = 15 * 60         # segundos sin funcionar antes de avisar
 WHATSAPP_RECORDAR = 24 * 3600
 MOTIVOS_WHATSAPP = {
@@ -257,6 +258,10 @@ def revisar_whatsapp(estado, ahora=None):
         nuevo = {**v, "desde": v.get("desde") or ahora}
         if ahora - nuevo["desde"] >= WHATSAPP_CAIDO and ahora - v.get("avisado", 0) >= WHATSAPP_RECORDAR:
             motivo = MOTIVOS_WHATSAPP.get(estado, "La conexión se ha quedado atascada. Reinicia WhatsApp en su pestaña del panel.")
+            if v.get("reiniciado"):
+                motivo = "El panel ya lo ha reiniciado y no ha bastado. " + (
+                    MOTIVOS_WHATSAPP[estado] if estado == "SCAN_QR_CODE" else
+                    "Comprueba que hay internet en casa y mira la pestaña WhatsApp del panel.")
             texto = (f"⚠️ WhatsApp lleva {_duracion(ahora - nuevo['desde'])} sin funcionar: los códigos "
                      f"no se están enviando por WhatsApp.\n{motivo}")
     enviados = copias.avisar_admins(texto) if texto else 0
@@ -272,6 +277,30 @@ def revisar_whatsapp(estado, ahora=None):
     with cuentas.en_cuenta(cuentas.CUENTA_PRINCIPAL, "automático"):
         nk.registrar("Aviso del servidor", "automático", texto, ok=not nuevo)
     return texto
+
+
+def arreglar_whatsapp(estado, ahora=None):
+    """Si WhatsApp sigue atascado, reinicia su contenedor, una sola vez por caída, antes de avisar a nadie.
+    No toca nada si hay que escanear el QR (reiniciar no sirve) o si el contenedor está parado a propósito."""
+    import waha
+    ahora = ahora or time.time()
+    v = cuentas.leer_sistema().get(waha.CLAVE_VIGILADO) or {}
+    if not v.get("desde") or v.get("avisado") or estado in ("WORKING", "SCAN_QR_CODE", "CLAVE_INCORRECTA"):
+        return
+    if v.get("reiniciado"):
+        if estado in ("STOPPED", "FAILED"):
+            waha.iniciar_sesion()  # se ha reiniciado, pero la sesión no ha arrancado sola
+        return
+    if ahora - v["desde"] < WHATSAPP_REINICIAR or waha.estado_contenedor() != "running":
+        return
+    with cuentas.editar_sistema() as s:  # se apunta antes: si el reinicio falla, no se repite sin parar
+        if waha.CLAVE_VIGILADO not in s:
+            return
+        s[waha.CLAVE_VIGILADO]["reiniciado"] = ahora
+    with cuentas.en_cuenta(cuentas.CUENTA_PRINCIPAL, "automático"):
+        nk.registrar("WhatsApp atascado: reinicio automático", "automático",
+                     f"Llevaba {_duracion(ahora - v['desde'])} sin funcionar ({estado})", ok=False)
+    waha.accion_contenedor("reiniciar")
 
 
 class Extras(threading.Thread):
@@ -294,7 +323,9 @@ class Extras(threading.Thread):
                     nk.log(f"Extras ({c['id']}): {e}")
             try:
                 import waha
-                revisar_whatsapp(waha.estado_sesion()["estado"])
+                estado = waha.estado_sesion()["estado"]
+                revisar_whatsapp(estado)
+                arreglar_whatsapp(estado)
             except Exception as e:
                 nk.log(f"Aviso de WhatsApp: {e}")
             if time.time() - self._salud_cada > 600:
