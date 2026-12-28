@@ -138,11 +138,8 @@ def _recortar():
 
 def _guardar_ajustes(**cambios):
     import cuentas
-    s = cuentas.leer_sistema()
-    a = s.get("copias") or {}
-    a.update(cambios)
-    s["copias"] = a
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        s["copias"] = {**(s.get("copias") or {}), **cambios}
 
 
 def poner_ajustes(activo=None, dia=None, hora=None, guardar=None, telegram=None):
@@ -183,11 +180,12 @@ def poner_clave(password):
 def _empaquetar():
     import cuentas
     buf = io.BytesIO()
-    with tarfile.open(fileobj=buf, mode="w:gz") as tar:
+    # con el cerrojo de los datos: nadie cambia un archivo mientras se copia
+    with cuentas._cerrojo, tarfile.open(fileobj=buf, mode="w:gz") as tar:
         for p in sorted(DATOS.iterdir()):
             if p.name in EXCLUIR or p.name.endswith(".tmp") or p.name.startswith("."):  # p. ej. .antes-de-restaurar-…
                 continue
-            tar.add(p, arcname=f"datos/{p.name}")
+            tar.add(p, arcname=f"datos/{p.name}", filter=lambda m: None if m.name.endswith(".tmp") else m)
         clave = cuentas._clave_maestra()
         if clave:
             info = tarfile.TarInfo("secretos/clave_maestra")

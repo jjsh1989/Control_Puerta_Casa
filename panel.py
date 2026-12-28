@@ -10,6 +10,7 @@ Variables de entorno (en Docker las pone docker-compose.yml):
   PANEL_HOSTS      nombres extra permitidos, separados por comas (además de localhost y *.ts.net)
 """
 
+import gzip
 import hashlib
 import json
 import os
@@ -34,6 +35,7 @@ import telegram
 import cuentas
 import nuki_codigos as nk
 import nuki_extra
+import passkeys
 import waha
 
 nk.ORIGEN = "panel"
@@ -41,7 +43,8 @@ nk.ORIGEN = "panel"
 ESCUCHAR = os.environ.get("PANEL_ESCUCHAR", "127.0.0.1")
 PUERTO = int(os.environ.get("PANEL_PUERTO", "8765"))
 HOSTS_EXTRA = {h.strip().lower() for h in os.environ.get("PANEL_HOSTS", "").split(",") if h.strip()}
-HTML = (Path(__file__).resolve().parent / "panel.html").read_text(encoding="utf-8")
+HTML = (Path(__file__).resolve().parent / "panel.html").read_bytes()
+HTML_GZ = gzip.compress(HTML, 9, mtime=0)  # la página pesa la cuarta parte: abre antes con mala cobertura
 
 INACTIVIDAD_MAX = 12 * 3600          # tope absoluto de una sesión sin uso
 INACTIVIDAD_OPCIONES = (5, 15, 30, 60, 240)   # minutos que puede elegir cada usuario
@@ -86,10 +89,7 @@ def cerrar_sesiones(usuario, salvo=None):
 def guardar_sesiones():
     with _cerrojo:
         datos = json.dumps({k: {x: y for x, y in v.items() if x != "token"} for k, v in SESIONES.items()})
-    tmp = RUTA_SESIONES.with_suffix(".tmp")
-    tmp.write_text(datos)
-    os.chmod(tmp, 0o600)
-    tmp.replace(RUTA_SESIONES)
+    cuentas.escribir_archivo(RUTA_SESIONES, datos.encode())
 
 
 class GuardaSesiones(threading.Thread):
@@ -271,10 +271,9 @@ def _olvidar_lecturas(casa):
     para que tras cambiar de cerradura no se mezclen datos de la anterior."""
     nk.LECTURAS.olvidar()  # y las lecturas recientes del estado de los dispositivos
     with cuentas.en_cuenta(casa, "panel"):
-        estado = nk.cargar_json(nk.ruta_estado(), {})
-        quitados = [estado.pop(k) for k in (alertas.CLAVE_ESTADO, bateria.CLAVE_ESTADO) if k in estado]
-        if quitados:
-            nk.guardar_json(nk.ruta_estado(), estado)
+        with nk.editar_estado() as estado:
+            for k in (alertas.CLAVE_ESTADO, bateria.CLAVE_ESTADO):
+                estado.pop(k, None)
     bateria._cache.pop(casa, None)
 
 
@@ -431,19 +430,17 @@ class Programador(threading.Thread):
                     hour=int(rot.get("hora", 9)), minute=int(rot.get("minuto", 0)), second=0, microsecond=0)
                 if prevista > ahora:
                     prevista -= timedelta(days=7)
-                estado = nk.cargar_json(nk.ruta_estado(), {})
-                ultima = estado.get("_ultima_rotacion")
+                ultima = nk.cargar_json(nk.ruta_estado(), {}).get("_ultima_rotacion")
                 if ultima and datetime.fromisoformat(ultima) >= prevista:
                     return
                 if not ultima:  # primera vez: no renovar de golpe al instalar, esperar a la próxima
-                    estado["_ultima_rotacion"] = prevista.isoformat()
-                    nk.guardar_json(nk.ruta_estado(), estado)
+                    with nk.editar_estado() as estado:
+                        estado["_ultima_rotacion"] = prevista.isoformat()
                     return
                 nk.registrar("Renovación semanal iniciada", "", f"Prevista: {prevista:%d/%m/%Y %H:%M}")
                 nk.rotar_cuenta(cfg)
-                estado = nk.cargar_json(nk.ruta_estado(), {})
-                estado["_ultima_rotacion"] = ahora.isoformat()
-                nk.guardar_json(nk.ruta_estado(), estado)
+                with nk.editar_estado() as estado:
+                    estado["_ultima_rotacion"] = ahora.isoformat()
             finally:
                 cuentas._ctx.origen = None
 
@@ -463,6 +460,7 @@ class Manejador(BaseHTTPRequestHandler):
             datos.encode() if isinstance(datos, str) else json.dumps(datos).encode())
         self.send_response(codigo)
         self.send_header("Content-Type", tipo if tipo.startswith(("image", "video")) else f"{tipo}; charset=utf-8")
+        self.send_header("Content-Length", str(len(cuerpo)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
@@ -476,27 +474,31 @@ class Manejador(BaseHTTPRequestHandler):
         """Sirve una foto o un clip (con soporte de Range, que Safari necesita para el vídeo)."""
         tamano = ruta.stat().st_size
         tipo = "video/mp4" if ruta.suffix == ".mp4" else "image/jpeg"
-        m = re.fullmatch(r"bytes=(\d*)-(\d*)", self.headers.get("Range", ""))
+        m = re.fullmatch(r"bytes=(?=.*\d)(\d*)-(\d*)", self.headers.get("Range", ""))
         inicio, fin = 0, tamano - 1
-        if m and (m.group(1) or m.group(2)):
+        if m:
             if m.group(1):
                 inicio = int(m.group(1))
                 fin = min(int(m.group(2)), tamano - 1) if m.group(2) else tamano - 1
             else:
                 inicio = max(0, tamano - int(m.group(2)))
-        with open(ruta, "rb") as f:
-            f.seek(inicio)
-            datos = f.read(fin - inicio + 1)
+            if inicio > fin:  # piden un trozo que no existe
+                return self._responder(416, b"", tipo, {"Content-Range": f"bytes */{tamano}"})
         self.send_response(206 if m else 200)
         self.send_header("Content-Type", tipo)
         self.send_header("Accept-Ranges", "bytes")
         if m:
             self.send_header("Content-Range", f"bytes {inicio}-{fin}/{tamano}")
-        self.send_header("Content-Length", str(len(datos)))
+        self.send_header("Content-Length", str(fin - inicio + 1))
         self.send_header("Cache-Control", "private, max-age=86400")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.end_headers()
-        self.wfile.write(datos)
+        with open(ruta, "rb") as f:  # por partes: un clip no ocupa entero la memoria
+            f.seek(inicio)
+            quedan = fin - inicio + 1
+            while quedan > 0 and (trozo := f.read(min(quedan, 256 * 1024))):
+                self.wfile.write(trozo)
+                quedan -= len(trozo)
 
     def _directo(self, sn):
         """Vídeo en directo como MJPEG (multipart/x-mixed-replace): el navegador lo pinta en un <img>."""
@@ -576,9 +578,12 @@ class Manejador(BaseHTTPRequestHandler):
 
     def _cuerpo(self):
         n = int(self.headers.get("Content-Length") or 0)
-        if n > 100_000:
+        if not 0 <= n <= 100_000:
             raise RuntimeError("Petición demasiado grande.")
-        return json.loads(self.rfile.read(n) or b"{}")
+        datos = json.loads(self.rfile.read(n) or b"{}")
+        if not isinstance(datos, dict):
+            raise RuntimeError("Petición no válida.")
+        return datos
 
     # ---- entrada
     def do_GET(self):
@@ -598,20 +603,24 @@ class Manejador(BaseHTTPRequestHandler):
             return self._error(400, "Petición no válida")
 
         if metodo == "GET" and ruta in ("/", "/index.html"):
-            return self._responder(200, HTML, "text/html", {
+            comprimida = "gzip" in self.headers.get("Accept-Encoding", "")
+            return self._responder(200, HTML_GZ if comprimida else HTML, "text/html", {
+                **({"Content-Encoding": "gzip"} if comprimida else {}), "Vary": "Accept-Encoding",
                 "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; "
                                            "media-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
                                            "connect-src 'self'; frame-ancestors 'none'"})
         if ruta == "/api/yo":
             return self._yo()
-        if metodo == "POST" and ruta == "/api/entrar":
-            return self._entrar(datos)
-        if metodo == "POST" and ruta == "/api/configurar":
-            return self._configurar(datos)
-        if metodo == "POST" and ruta == "/api/recuperar":
-            return self._recuperar(datos)
-        if metodo == "POST" and ruta == "/api/recuperar/confirmar":
-            return self._recuperar_confirmar(datos)
+        publica = {"/api/entrar": self._entrar, "/api/configurar": self._configurar, "/api/recuperar": self._recuperar,
+                   "/api/recuperar/confirmar": self._recuperar_confirmar,
+                   "/api/passkey/inicio": self._passkey_inicio, "/api/passkey/entrar": self._passkey_entrar}.get(ruta) if metodo == "POST" else None
+        if publica:
+            try:
+                return publica(datos)
+            except RuntimeError as e:  # mensajes nuestros (p. ej. contraseña demasiado corta)
+                return self._error(400, str(e))
+            except (AttributeError, TypeError, ValueError):  # datos de otro tipo del esperado
+                return self._error(400, "Petición no válida")
 
         s = self._sesion()
         if not s:
@@ -660,13 +669,18 @@ class Manejador(BaseHTTPRequestHandler):
     def _entrar(self, datos):
         usuario = (datos.get("usuario") or "").strip().lower()
         ahora = time.time()
-        fallos, hasta = FALLOS.get(usuario, [0, 0])
+        with _cerrojo:  # el intento se cuenta antes de comprobarlo: muchos a la vez no se saltan el límite
+            fallos, hasta = FALLOS.get(usuario, [0, 0])
+            if hasta <= ahora:
+                fallos += 1
+                FALLOS[usuario] = [fallos, ahora + BLOQUEO_SEG if fallos >= INTENTOS_MAX else 0]
+                if len(FALLOS) > 1000:  # nombres inventados: que no se acumulen sin fin
+                    for k in [k for k, v in FALLOS.items() if k != usuario and v[1] <= ahora]:
+                        del FALLOS[k]
         if hasta > ahora:
             return self._error(429, f"Demasiados intentos. Espera {int((hasta - ahora) // 60) + 1} minutos.")
         u = cuentas.verificar_password(usuario, datos.get("password") or "")
         if not u:
-            fallos += 1
-            FALLOS[usuario] = [fallos, ahora + BLOQUEO_SEG if fallos >= INTENTOS_MAX else 0]
             existente = cuentas.buscar_usuario(usuario)
             if existente:
                 with cuentas.en_cuenta(existente["cuenta"], usuario):
@@ -677,6 +691,15 @@ class Manejador(BaseHTTPRequestHandler):
         FALLOS.pop(usuario, None)
         with cuentas.en_cuenta(u["cuenta"], usuario):
             nk.registrar("Inicio de sesión", u["nombre"], "")
+        self._responder(200, {"ok": True}, cabeceras=self._crear_sesion(u))
+
+    def _passkey_inicio(self, _datos):
+        return self._ok(passkeys.empezar_entrada(self._host()))
+
+    def _passkey_entrar(self, datos):
+        u, nombre = passkeys.terminar_entrada(self._host(), datos.get("reto"), datos.get("respuesta"))
+        with cuentas.en_cuenta(u["cuenta"], u["usuario"]):
+            nk.registrar("Inicio de sesión", u["nombre"], f"Con passkey «{nombre}»")
         self._responder(200, {"ok": True}, cabeceras=self._crear_sesion(u))
 
     # ---- recuperar el acceso
@@ -722,17 +745,19 @@ class Manejador(BaseHTTPRequestHandler):
 
     def _recuperar_confirmar(self, datos):
         usuario = (datos.get("usuario") or "").strip().lower()
-        r = RECUPERACION.get(usuario)
-        if not r or r["caduca"] < time.time():
-            RECUPERACION.pop(usuario, None)
+        with _cerrojo:
+            r = RECUPERACION.get(usuario)
+            if r:
+                r["intentos"] += 1
+                if r["caduca"] < time.time() or r["intentos"] > RECUP_INTENTOS:
+                    RECUPERACION.pop(usuario, None)
+                    r = None
+        if not r:
             return self._error(400, "El código ha caducado o no es válido. Pide otro.")
-        r["intentos"] += 1
-        if not secrets.compare_digest((datos.get("codigo") or "").strip(), r["codigo"]):
-            if r["intentos"] >= RECUP_INTENTOS:
-                RECUPERACION.pop(usuario, None)
+        if not secrets.compare_digest((datos.get("codigo") or "").strip().encode(), r["codigo"].encode()):
             time.sleep(1)
             return self._error(400, "Código incorrecto.")
-        cuentas.cambiar_password(usuario, datos.get("nueva") or "")  # valida la contraseña nueva
+        cuentas.cambiar_password(usuario, datos.get("nueva") or "", quitar_passkeys=True)  # valida la contraseña nueva
         RECUPERACION.pop(usuario, None)
         FALLOS.pop(usuario, None)
         cerrar_sesiones(usuario)
@@ -746,7 +771,7 @@ class Manejador(BaseHTTPRequestHandler):
         global CODIGO_INSTALACION
         if cuentas.hay_usuarios() or not CODIGO_INSTALACION:
             return self._error(403, "El panel ya está configurado.")
-        if not secrets.compare_digest((datos.get("codigo") or "").strip(), CODIGO_INSTALACION):
+        if not secrets.compare_digest((datos.get("codigo") or "").strip().encode(), CODIGO_INSTALACION.encode()):
             time.sleep(1)
             return self._error(403, "El código de instalación no es correcto.")
         cuenta = cuentas.CUENTA_PRINCIPAL
@@ -803,6 +828,20 @@ class Manejador(BaseHTTPRequestHandler):
             s["gen"] = gen  # esta sesión sigue abierta; las demás de este usuario se cierran
             cerrar_sesiones(s["usuario"], salvo=s["token"])
             nk.registrar("Contraseña cambiada", s["usuario"])
+            return self._ok()
+        if metodo == "GET" and ruta == "/api/passkeys":
+            return self._ok(passkeys.listar(s["usuario"]))
+        if metodo == "POST" and ruta == "/api/passkey/alta":
+            if not cuentas.verificar_password(s["usuario"], datos.get("password") or ""):
+                raise RuntimeError("La contraseña no es correcta.")
+            return self._ok(passkeys.empezar_alta(s["usuario"], self._host()))
+        if metodo == "POST" and ruta == "/api/passkey/alta/fin":
+            nombre = passkeys.terminar_alta(s["usuario"], self._host(), datos.get("reto"), datos.get("respuesta"),
+                                            datos.get("nombre"))
+            nk.registrar("Passkey añadida", s["usuario"], nombre)
+            return self._ok()
+        if metodo == "POST" and ruta == "/api/passkey/borrar":
+            nk.registrar("Passkey quitada", s["usuario"], passkeys.borrar(s["usuario"], datos.get("id")))
             return self._ok()
         if metodo == "POST" and ruta == "/api/cambiar-cuenta":
             if not admin:
@@ -1379,7 +1418,7 @@ class Manejador(BaseHTTPRequestHandler):
         if m:
             usuario, accion = m.groups()
             if accion == "password":
-                gen = cuentas.cambiar_password(usuario, datos.get("password") or "")
+                gen = cuentas.cambiar_password(usuario, datos.get("password") or "", quitar_passkeys=True)
                 if usuario == s["usuario"]:
                     s["gen"] = gen
                 cerrar_sesiones(usuario, salvo=s["token"])
@@ -1638,7 +1677,7 @@ def recuperar_por_consola(usuario):
         print("No existe ese usuario. Usuarios:", ", ".join(x["usuario"] for x in cuentas.usuarios_publicos()))
         return 1
     temporal = "-".join(secrets.token_hex(3) for _ in range(3))
-    cuentas.cambiar_password(usuario, temporal)
+    cuentas.cambiar_password(usuario, temporal, quitar_passkeys=True)
     with cuentas.en_cuenta(u["cuenta"], usuario):
         nk.registrar("Contraseña restablecida", usuario, "Desde la consola del servidor")
     print(f"Contraseña temporal de «{usuario}»: {temporal}")

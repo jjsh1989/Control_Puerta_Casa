@@ -24,6 +24,7 @@ The UI and docs are in Spanish; issues and pull requests in English are welcome 
 - Asistente **Nueva casa** (nombre → ¿tiene Nuki? → cámaras) y **Editar casa** para añadir o quitar la Nuki y elegir qué cámaras son de cada casa.
 - Usuarios con contraseña: los *administradores* ven todas las casas; los *gestores*, solo la suya. Cada uno puede recibir los avisos en su propio Telegram.
 - **Cierre de sesión por inactividad** (5, 15, 30, 60 min o 4 h, a elección de cada usuario) con cuenta atrás visible.
+- **Entrar con cara, huella o PIN del dispositivo (passkey)**: cada usuario añade las suyas en su menú → «Entrar con cara o huella». La contraseña sigue valiendo. Al restablecer una contraseña olvidada se quitan las passkeys de ese usuario, por si el dispositivo se ha perdido.
 - **Recuperar la cuenta**: código por Telegram desde la pantalla de entrada, o contraseña temporal desde la consola del servidor.
 
 **Códigos Nuki**

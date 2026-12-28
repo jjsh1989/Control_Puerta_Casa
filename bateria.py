@@ -87,9 +87,8 @@ def guardar_smtp(datos):
     s["seguridad"] = datos.get("seguridad") if datos.get("seguridad") in ("ssl", "starttls", "ninguna") else "starttls"
     s["usuario"] = (datos.get("usuario") or "").strip()[:200]
     s["remitente"] = (datos.get("remitente") or "").strip()[:200]
-    sistema = cuentas.leer_sistema()
-    sistema["smtp"] = s
-    cuentas.guardar_sistema(sistema)
+    with cuentas.editar_sistema() as sistema:
+        sistema["smtp"] = s
     if datos.get("password"):
         cuentas.boveda_guardar(CLAVE_SMTP_PASSWORD, datos["password"], cuentas.CUENTA_SISTEMA)
     return smtp_publico()
@@ -298,8 +297,8 @@ def revisar(cfg):
                 nk.registrar("Aviso de batería no enviado", "", str(err), ok=False)
             e["ultimo_error"] = str(err)
 
-    estado = {**nk.cargar_json(nk.ruta_estado(), {}), CLAVE_ESTADO: e}  # releer por si cambió mientras
-    nk.guardar_json(nk.ruta_estado(), estado)
+    with nk.editar_estado() as estado:  # releer por si cambió mientras
+        estado[CLAVE_ESTADO] = e
     return datos
 
 

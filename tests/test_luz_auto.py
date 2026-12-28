@@ -64,6 +64,20 @@ class Foco(unittest.TestCase):
         self.assertFalse(f.movimiento("D"))
         self.assertEqual(f.apagar_en, {}, "no se queda pendiente de apagar algo que no encendió")
 
+    def test_reintenta_apagar(self):
+        intentos = []
+
+        def apagar(sn):
+            intentos.append(sn)
+            if len(intentos) < 3:
+                raise RuntimeError("no obedece")
+        f = luz_auto.Foco(lambda sn: None, apagar, lambda sn: False, lambda sn: 30, log=lambda t: None)
+        antes, luz_auto.REINTENTO_APAGAR = luz_auto.REINTENTO_APAGAR, 0
+        self.addCleanup(setattr, luz_auto, "REINTENTO_APAGAR", antes)
+        f.apagar_en["E"] = 1
+        f._esperar("E")
+        self.assertEqual((len(intentos), f.apagar_en), (3, {}), "insiste hasta que la cámara obedece")
+
 
 class FocoEnLaCamara(unittest.TestCase):
     def test_con_la_camara(self):

@@ -61,9 +61,8 @@ def _hecho(cuenta, tipo):
 
 
 def _marcar(cuenta, tipo, valor):
-    s = cuentas.leer_sistema()
-    s.setdefault("extras_hecho", {}).setdefault(cuenta, {})[tipo] = valor
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        s.setdefault("extras_hecho", {}).setdefault(cuenta, {})[tipo] = valor
 
 
 def _toca(cuenta, tipo, hora, ahora):
@@ -97,12 +96,13 @@ def revisar_llave(cuenta, cfg, ahora):
     prevista = _toca(cuenta, "llave", a["hora"], ahora)
     if not prevista:
         return
-    _marcar(cuenta, "llave", prevista.date().isoformat())
     n = cfg.get("nuki") or {}
     if not (n.get("token") and n.get("smartlock_id")):
         return
     import alertas
+    # se da por hecho después de leerla: si Nuki falla justo a esa hora, se reintenta al minuto siguiente
     st = (nk.Nuki(n["token"]).estado(n["smartlock_id"], max_edad=60).get("state") or {})
+    _marcar(cuenta, "llave", prevista.date().isoformat())
     if st.get("state") == 1:
         return  # ya está cerrada con llave
     abierta = st.get("doorState") == 3

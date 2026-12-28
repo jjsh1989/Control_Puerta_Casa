@@ -165,16 +165,15 @@ def depurar_vinculos(log=None):
                 else:
                     cfg.pop("telegram_avisos", None)
                 nk.guardar_config(cfg)
-    s, vivos = _enlaces()
-    antes = len(s.get("telegram_enlaces") or {})
-    for k, e in list(vivos.items()):
-        if e["destino"].startswith("_avisos"):
-            u = cuentas.buscar_usuario(e["destino"].partition(":")[2])
-            if not cuentas.pertenece(u, e["cuenta"]) or (e.get("uid") and e["uid"] != u.get("uid")):
-                vivos.pop(k)
-    if len(vivos) != antes:
-        s["telegram_enlaces"] = vivos
-        cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        vivos = _enlaces(s)
+        for k, e in list(vivos.items()):
+            if e["destino"].startswith("_avisos"):
+                u = cuentas.buscar_usuario(e["destino"].partition(":")[2])
+                if not cuentas.pertenece(u, e["cuenta"]) or (e.get("uid") and e["uid"] != u.get("uid")):
+                    vivos.pop(k)
+        if len(vivos) != len(s.get("telegram_enlaces") or {}):
+            s["telegram_enlaces"] = vivos
     if quitados and log:
         log(f"Telegram: retirados {len(quitados)} vínculos de avisos de usuarios sin acceso")
     return quitados
@@ -282,12 +281,11 @@ def cambiar_a_video(chat, mensaje, contenido, texto="", portada=None, botones=No
 
 # ---------------------------------------------------------------- vinculación
 
-def _enlaces():
-    s = cuentas.leer_sistema()
+def _enlaces(s):
+    """Enlaces de vinculación sin caducar que hay en los ajustes `s`."""
     ahora = datetime.now().astimezone()
-    vivos = {k: v for k, v in (s.get("telegram_enlaces") or {}).items()
-             if datetime.fromisoformat(v["creado"]) + CADUCIDAD_ENLACE > ahora}
-    return s, vivos
+    return {k: v for k, v in (s.get("telegram_enlaces") or {}).items()
+            if datetime.fromisoformat(v["creado"]) + CADUCIDAD_ENLACE > ahora}
 
 
 def crear_enlace(destino):
@@ -295,27 +293,27 @@ def crear_enlace(destino):
     bot = info_bot()
     if not bot:
         raise ErrorTelegram("Telegram no está configurado (Ajustes → Telegram, solo administrador).")
-    s, vivos = _enlaces()
     cuenta = cuentas.cuenta_actual()
-    # reutilizar uno vivo para el mismo destino
-    for k, v in vivos.items():
-        if v["cuenta"] == cuenta and v["destino"] == destino and (
-                not v.get("uid") or v["uid"] == (cuentas.buscar_usuario(destino.partition(":")[2]) or {}).get("uid")):
-            return f"https://t.me/{bot['usuario']}?start={k}"
-    clave = secrets.token_urlsafe(18)
-    vivos[clave] = {"cuenta": cuenta, "destino": destino, "creado": datetime.now().astimezone().isoformat()}
-    if destino.startswith("_avisos"):  # el enlace es de ESTE usuario, no de otro que se llame igual más tarde
-        vivos[clave]["uid"] = (cuentas.buscar_usuario(destino.partition(":")[2]) or {}).get("uid", "")
-    s["telegram_enlaces"] = vivos
-    cuentas.guardar_sistema(s)
+    uid = (cuentas.buscar_usuario(destino.partition(":")[2]) or {}).get("uid", "")
+    with cuentas.editar_sistema() as s:
+        vivos = _enlaces(s)
+        # reutilizar uno vivo para el mismo destino
+        clave = next((k for k, v in vivos.items() if v["cuenta"] == cuenta and v["destino"] == destino
+                      and (not v.get("uid") or v["uid"] == uid)), None)
+        if not clave:
+            clave = secrets.token_urlsafe(18)
+            vivos[clave] = {"cuenta": cuenta, "destino": destino, "creado": datetime.now().astimezone().isoformat()}
+            if destino.startswith("_avisos"):  # el enlace es de ESTE usuario, no de otro que se llame igual más tarde
+                vivos[clave]["uid"] = uid
+            s["telegram_enlaces"] = vivos
     return f"https://t.me/{bot['usuario']}?start={clave}"
 
 
 def _vincular(clave, chat, quien):
-    s, vivos = _enlaces()
-    e = vivos.pop(clave, None)
-    s["telegram_enlaces"] = vivos
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        vivos = _enlaces(s)
+        e = vivos.pop(clave, None)
+        s["telegram_enlaces"] = vivos
     if not e:
         return "Este enlace ya se usó o ha caducado. Pide uno nuevo."
     with cuentas.en_cuenta(e["cuenta"], "telegram"):
@@ -367,7 +365,7 @@ class Escucha(threading.Thread):
 
     def run(self):
         time.sleep(10)
-        menu_puesto = None
+        menu_puesto = ultimo_error = None
         while True:
             if not configurado():
                 time.sleep(30)
@@ -380,12 +378,13 @@ class Escucha(threading.Thread):
                 except Exception as e:
                     nk.log(f"Telegram: {e}")
             try:
-                s = cuentas.leer_sistema()
-                desplazamiento = int(s.get("telegram_offset") or 0)
+                desplazamiento = int(cuentas.leer_sistema().get("telegram_offset") or 0)
                 cambios = _api("getUpdates", {"offset": desplazamiento, "timeout": 25,
                                               "allowed_updates": ["message", "callback_query"]}, timeout=40) or []
+                if cambios:  # se apunta antes de atenderlos: si algo falla a medias, no se repite (p. ej. abrir)
+                    with cuentas.editar_sistema() as s:
+                        s["telegram_offset"] = max(desplazamiento, *(u["update_id"] + 1 for u in cambios))
                 for u in cambios:
-                    desplazamiento = max(desplazamiento, u["update_id"] + 1)
                     if u.get("callback_query"):
                         try:
                             import bot_puerta
@@ -412,10 +411,9 @@ class Escucha(threading.Thread):
                         enviar(chat, respuesta)
                     except ErrorTelegram:
                         pass
-                if cambios:
-                    s = cuentas.leer_sistema()
-                    s["telegram_offset"] = desplazamiento
-                    cuentas.guardar_sistema(s)
+                ultimo_error = None
             except Exception as e:
-                nk.log(f"Telegram: {e}")
+                if str(e) != ultimo_error:  # solo los cambios, para no llenar el registro
+                    nk.log(f"Telegram: {e}")
+                ultimo_error = str(e)
                 time.sleep(20)

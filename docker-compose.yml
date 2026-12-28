@@ -39,8 +39,8 @@ services:
 
   waha:
     # Motor NOWEB: no lleva navegador dentro, consume muy poca memoria.
-    # Versión fija (publicada el 28-10-2026) para que no se instale sola una nueva sin probarla.
-    image: ${WAHA_IMAGEN:-devlikeapro/waha:noweb@sha256:0d64cce14a922f61bb9a620474086d1f5695f2522e7e1088704e6eca3a085d0c}
+    # Versión fija (2026.11.1, publicada el 2-12-2026) para que no se instale sola una nueva sin probarla.
+    image: ${WAHA_IMAGEN:-devlikeapro/waha:noweb@sha256:64aa714ae0c25441e2e94f2bcc91ad2174656c5598d7861be4052c9fe5b53022}
     container_name: puerta-waha
     restart: unless-stopped
     environment:
@@ -86,7 +86,7 @@ services:
     # No permite crear, borrar ni ejecutar nada.
     # (linuxserver/socket-proxy permite start/stop/restart sin abrir el resto de órdenes POST;
     #  «exec» está bloqueado expresamente)
-    image: lscr.io/linuxserver/socket-proxy:3.4.7-r0-ls103
+    image: lscr.io/linuxserver/socket-proxy:3.4.11-r0-ls111
     container_name: puerta-docker-proxy
     restart: unless-stopped
     environment:

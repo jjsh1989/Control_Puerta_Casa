@@ -24,7 +24,6 @@ ACCIONES = {  # accion: (orden de Nuki, texto para el historial, texto para el c
     "portal": (3, "Portal abierto desde Telegram", "🚪 Abriendo el portal…"),
     "cerrar": (2, "Cerradura bloqueada desde Telegram", "🔒 Cerrando con llave…"),
 }
-CON_PIN = ("abrir", "portal")
 
 
 # ---------------------------------------------------------------- permisos
@@ -199,11 +198,10 @@ def _crear_codigo(cuenta, u, clave):
         nk.registrar("Código de invitado creado", persona["nombre"], f"Desde Telegram · {texto} · hasta el {hasta_txt}")
         nk.apuntar_codigo(codigo, {"id": "_telegram", "nombre": f"Invitado de {persona['nombre']} (Telegram)"},
                           "invitado", nombre_auth, desde, hasta, "Telegram")
-        estado = nk.cargar_json(nk.ruta_estado(), {})
-        estado.setdefault(nk.CLAVE_INVITADOS, []).append({
-            "nombre_auth": nombre_auth, "inquilino": "_telegram", "codigo": codigo, "motivo": "Telegram",
-            "telefono": "", "creado": desde.isoformat(), "hasta": hasta.isoformat()})
-        nk.guardar_json(nk.ruta_estado(), estado)
+        with nk.editar_estado() as estado:
+            estado.setdefault(nk.CLAVE_INVITADOS, []).append({
+                "nombre_auth": nombre_auth, "inquilino": "_telegram", "codigo": codigo, "motivo": "Telegram",
+                "telefono": "", "creado": desde.isoformat(), "hasta": hasta.isoformat()})
         mensaje = cfg.get("mensaje_invitado", nk.MENSAJE_INVITADO).format(
             nombre=persona["nombre"], codigo=codigo, hasta=hasta_txt, motivo="")
     return codigo, hasta_txt, nombre_auth, mensaje

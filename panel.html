@@ -488,6 +488,7 @@
       <label for="e_password">Contraseña</label>
       <input id="e_password" type="password" autocomplete="current-password" required>
       <div class="pie"><button class="principal" type="submit" style="width:100%; justify-content:center">Entrar</button></div>
+      <button type="button" id="botonPasskey" class="oculto" style="width:100%; justify-content:center; margin-top:8px" onclick="entrarPasskey(this)"><svg class="i"><use href="#i-llave"/></svg>Entrar con passkey (cara o huella)</button>
       <p class="peq" style="text-align:center; margin:10px 0 0"><a href="#" onclick="verRecuperar(true); return false">¿Has olvidado la contraseña o te has quedado bloqueado?</a></p>
     </form>
 
@@ -553,6 +554,7 @@
             <div class="muted peq" id="relojMenu"></div>
           </div>
           <button onclick="menuUsuario.classList.add('oculto'); dlgPassword.showModal()"><svg class="i"><use href="#i-llave"/></svg>Cambiar contraseña</button>
+          <button onclick="abrirPasskeys()"><svg class="i"><use href="#i-usuario"/></svg>Entrar con cara o huella</button>
           <button onclick="salir()"><svg class="i"><use href="#i-salir"/></svg>Cerrar sesión</button>
         </div>
       </div>
@@ -1081,6 +1083,21 @@
   <div class="pie"><button class="principal" onclick="dlgResultado.close(); cargarEstado()">Cerrar</button></div>
 </dialog>
 
+<dialog id="dlgPasskeys">
+  <form onsubmit="altaPasskey(event)">
+    <h2>Entrar con cara o huella (passkeys)</h2>
+    <p class="muted peq">Una passkey deja entrar con Face ID, la huella o el PIN de tu dispositivo, sin escribir la contraseña. Tu contraseña sigue valiendo.</p>
+    <div id="pkLista"></div>
+    <div id="pkNueva">
+      <h3>Añadir este dispositivo</h3>
+      <label for="pk_nombre">Nombre</label><input id="pk_nombre" maxlength="40" placeholder="iPhone de Ana">
+      <label for="pk_password">Tu contraseña del panel</label><input id="pk_password" type="password" autocomplete="current-password" required>
+    </div>
+    <div class="ayuda" id="pkNo">Para añadir una passkey, abre el panel por su dirección segura (https) en un navegador actual.</div>
+    <div class="pie"><button type="button" onclick="dlgPasskeys.close()">Cerrar</button><button class="principal" type="submit" id="pkBoton">Añadir passkey</button></div>
+  </form>
+</dialog>
+
 <dialog id="dlgPassword">
   <form onsubmit="cambiarPassword(event)">
     <h2>Cambiar contraseña</h2>
@@ -1268,7 +1285,7 @@ async function api(metodo, ruta, cuerpo) {
     headers: {"Content-Type": "application/json", "X-CSRF": YO?.csrf || ""},
     body: cuerpo ? JSON.stringify(cuerpo) : undefined });
   let datos = {}; try { datos = await r.json(); } catch (e) {}
-  if (r.status === 401 && !ruta.startsWith("/api/entrar")) { mostrarAcceso(false); throw new Error(datos.error || "Sesión caducada"); }
+  if (r.status === 401 && !ruta.startsWith("/api/entrar") && !ruta.startsWith("/api/passkey/entrar")) { mostrarAcceso(false); throw new Error(datos.error || "Sesión caducada"); }
   // dispositivo Nuki que ya es de otra casa: se pregunta y, si se confirma, se repite moviéndolo
   if (datos.reasignar && cuerpo && !cuerpo.reasignar && confirm(datos.error + "\n\n¿Lo mueves a esta casa?"))
     return api(metodo, ruta, {...cuerpo, reasignar: true});
@@ -1297,7 +1314,7 @@ function mostrarAcceso(configurar) {
   $("formEntrar").classList.toggle("oculto", configurar); $("formConfigurar").classList.toggle("oculto", !configurar);
   $("accesoTitulo").textContent = configurar ? "Primer arranque" : "Entrar";
   $("accesoTexto").textContent = configurar ? "Crea la cuenta de administrador." : "Gestión de códigos de la puerta.";
-  $("accesoError").classList.add("oculto");
+  $("accesoError").classList.add("oculto"); $("botonPasskey").classList.toggle("oculto", !HAY_PASSKEY);
   setTimeout(() => (configurar ? $("c_codigo") : $("e_usuario")).focus(), 50);
 }
 function errorAcceso(m) { $("accesoError").textContent = m; $("accesoError").classList.remove("oculto"); }
@@ -1309,6 +1326,64 @@ async function entrar(ev) {
     try { localStorage.setItem("ultimaActividad", String(Date.now())); } catch (e) {}
     $("e_password").value = ""; $("accesoError").classList.add("oculto"); inicio();
   });
+}
+// ---- passkeys: los datos binarios viajan en base64url
+const HAY_PASSKEY = !!(window.isSecureContext && window.PublicKeyCredential && navigator.credentials) && !/^[\d.]+$/.test(location.hostname);
+const deB64 = t => Uint8Array.from(atob(t.replace(/-/g, "+").replace(/_/g, "/")), c => c.charCodeAt(0));
+const aB64 = b => btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+function errorPasskey(e) {
+  return new Error({NotAllowedError: "Cancelado o sin respuesta del dispositivo.", InvalidStateError: "Este dispositivo ya tiene una passkey de este panel.",
+    SecurityError: "Esta dirección no admite passkeys."}[e.name] || e.message);
+}
+function idsPasskey(l) { return (l || []).map(c => ({...c, id: deB64(c.id)})); }
+async function entrarPasskey(b) {
+  await conBoton(b, async () => {
+    try {
+      const {reto, opciones: o} = (await api("POST", "/api/passkey/inicio", {})).resultado;
+      let c;
+      try { c = await navigator.credentials.get({publicKey: {...o, challenge: deB64(o.challenge), allowCredentials: idsPasskey(o.allowCredentials)}}); }
+      catch (e) { throw errorPasskey(e); }
+      await api("POST", "/api/passkey/entrar", {reto, respuesta: {id: c.id, rawId: aB64(c.rawId), type: c.type, clientExtensionResults: {}, response: {
+        clientDataJSON: aB64(c.response.clientDataJSON), authenticatorData: aB64(c.response.authenticatorData),
+        signature: aB64(c.response.signature), ...(c.response.userHandle ? {userHandle: aB64(c.response.userHandle)} : {})}}});
+    } catch (e) { return errorAcceso(e.message); }
+    try { localStorage.setItem("ultimaActividad", String(Date.now())); } catch (e) {}
+    $("e_password").value = ""; $("accesoError").classList.add("oculto"); inicio();
+  });
+}
+function esteDispositivo() {
+  const u = navigator.userAgent;
+  return /iPhone/.test(u) ? "iPhone" : /iPad/.test(u) || (/Mac/.test(u) && navigator.maxTouchPoints > 1) ? "iPad" : /Android/.test(u) ? "Android" : /Mac/.test(u) ? "Mac" : /Windows/.test(u) ? "PC" : "";
+}
+async function abrirPasskeys() {
+  menuUsuario.classList.add("oculto");
+  $("pk_password").value = ""; $("pk_nombre").value = [esteDispositivo(), YO.nombre].filter(Boolean).join(" de ").slice(0, 40);
+  $("pkNueva").classList.toggle("oculto", !HAY_PASSKEY); $("pkBoton").classList.toggle("oculto", !HAY_PASSKEY); $("pkNo").classList.toggle("oculto", HAY_PASSKEY);
+  $("pkLista").innerHTML = '<div class="muted peq">Cargando…</div>';
+  if (!dlgPasskeys.open) dlgPasskeys.showModal();
+  try {
+    const l = (await api("GET", "/api/passkeys")).resultado;
+    $("pkLista").innerHTML = l.length ? l.map(p => `<div style="display:flex; gap:8px; align-items:center; justify-content:space-between; padding:8px 0">
+      <div><b>${esc(p.nombre)}</b><div class="muted peq">${p.ultimo ? "Último uso: " + esc(fecha(p.ultimo, true)) : "Sin usar todavía"}${p.sitio !== location.hostname ? " · en " + esc(p.sitio) : ""}</div></div>
+      <button type="button" class="fantasma" data-id="${esc(p.id)}" data-nombre="${esc(p.nombre)}" onclick="borrarPasskey(this)">Quitar</button></div>`).join("")
+      : '<div class="muted peq">Todavía no tienes ninguna.</div>';
+  } catch (e) { $("pkLista").textContent = "⚠️ " + e.message; }
+}
+async function altaPasskey(ev) {
+  ev.preventDefault();
+  await conBoton($("pkBoton"), async () => {
+    const {reto, opciones: o} = (await api("POST", "/api/passkey/alta", {password: $("pk_password").value})).resultado;
+    let c;
+    try { c = await navigator.credentials.create({publicKey: {...o, challenge: deB64(o.challenge), user: {...o.user, id: deB64(o.user.id)}, excludeCredentials: idsPasskey(o.excludeCredentials)}}); }
+    catch (e) { throw errorPasskey(e); }
+    await api("POST", "/api/passkey/alta/fin", {reto, nombre: $("pk_nombre").value, respuesta: {id: c.id, rawId: aB64(c.rawId), type: c.type, clientExtensionResults: {},
+      response: {clientDataJSON: aB64(c.response.clientDataJSON), attestationObject: aB64(c.response.attestationObject)}}});
+    aviso("Passkey añadida. La próxima vez, pulsa «Entrar con passkey»."); await abrirPasskeys();
+  });
+}
+async function borrarPasskey(b) {
+  if (!await confirmar("Dejará de servir para entrar en el panel. Bórrala también en los ajustes de contraseñas del dispositivo.", {titulo: `¿Quitar «${b.dataset.nombre}»?`, boton: "Quitar"})) return;
+  await conBoton(b, async () => { await api("POST", "/api/passkey/borrar", {id: b.dataset.id}); aviso("Passkey quitada"); await abrirPasskeys(); });
 }
 function verRecuperar(si) {
   $("formEntrar").classList.toggle("oculto", si); $("formRecuperar").classList.toggle("oculto", !si);
@@ -1939,7 +2014,7 @@ async function guardarUsuarioPanel(ev) {
 }
 async function resetPassword(usuario, b) {
   const p = generarPassword();
-  if (!await confirmar("Se cerrarán sus sesiones abiertas.", {titulo: `¿Contraseña nueva para «${usuario}»?`, boton: "Generar"})) return;
+  if (!await confirmar("Se cerrarán sus sesiones abiertas y se quitarán sus passkeys.", {titulo: `¿Contraseña nueva para «${usuario}»?`, boton: "Generar"})) return;
   await conBoton(b, async () => { await api("POST", `/api/admin/usuario/${encodeURIComponent(usuario)}/password`, {password: p});
     await confirmar("Cópiala ahora: no se volverá a mostrar.", {titulo: `Contraseña de «${usuario}»`, boton: "Hecho", campo: "", valor: p}); });
 }

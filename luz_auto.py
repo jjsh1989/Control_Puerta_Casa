@@ -48,6 +48,9 @@ def es_de_noche(ahora=None, ubicacion=None):
     return ahora < salida + margen or ahora > puesta - margen
 
 
+INTENTOS_APAGAR, REINTENTO_APAGAR = 5, 60  # si la cámara no obedece al apagar
+
+
 class Foco:
     """Lleva la cuenta de los focos que ha encendido el panel y los apaga a su hora.
     encender(sn) / apagar(sn) son las órdenes reales a la cámara; encendido(sn) dice si está encendido."""
@@ -97,6 +100,7 @@ class Foco:
             return fin - ahora
 
     def _esperar(self, sn):
+        fallos = 0
         while True:
             r = self.toca_apagar(sn)
             if r is None:
@@ -105,6 +109,12 @@ class Foco:
                 try:
                     self._apagar(sn)
                 except Exception as e:
-                    self._log(f"Foco automático: no se pudo apagar ({e})")
+                    fallos += 1
+                    self._log(f"Foco automático: no se pudo apagar ({e})"
+                              + (f"; se reintenta en {REINTENTO_APAGAR} s" if fallos < INTENTOS_APAGAR else ""))
+                    if fallos < INTENTOS_APAGAR:  # sigue siendo cosa del panel: que no se quede encendido
+                        with self._cerrojo:
+                            self.apagar_en.setdefault(sn, time.time() + REINTENTO_APAGAR)
+                        continue
                 return
             time.sleep(min(r, 30))

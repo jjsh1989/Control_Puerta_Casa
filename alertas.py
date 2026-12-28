@@ -179,7 +179,8 @@ def revisar(cfg):
         eventos = nk.Nuki(token).registro(sid, 30)
     except Exception as err:
         enviados = _sin_respuesta(cfg, a, e, f"No se puede leer la cerradura: {err}")
-        nk.guardar_json(nk.ruta_estado(), {**nk.cargar_json(nk.ruta_estado(), {}), CLAVE_ESTADO: e})
+        with nk.editar_estado() as estado:
+            estado[CLAVE_ESTADO] = e
         return enviados
     vistos = list(e.get("vistos") or [])
     primera_vez = not vistos and not e.get("iniciado")
@@ -234,8 +235,8 @@ def revisar(cfg):
     e["vistos"] = ([_clave(ev) for ev in nuevos] + vistos)[:300]
     e["iniciado"] = True
     e["revisado"] = datetime.now().astimezone().isoformat(timespec="seconds")
-    estado = {**nk.cargar_json(nk.ruta_estado(), {}), CLAVE_ESTADO: e}
-    nk.guardar_json(nk.ruta_estado(), estado)
+    with nk.editar_estado() as estado:
+        estado[CLAVE_ESTADO] = e
     return enviados
 
 

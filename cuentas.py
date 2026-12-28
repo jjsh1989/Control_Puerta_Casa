@@ -9,14 +9,18 @@ Cuentas, usuarios y bóveda de secretos.
   nunca en archivos de texto normales.
 """
 
+import copy
 import hashlib
 import hmac
 import json
+import os
 import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
+import time
 import unicodedata
 from contextlib import contextmanager
 from datetime import datetime
@@ -66,15 +70,35 @@ def _leer(ruta, por_defecto):
 
 
 def _escribir(ruta, datos):
+    escribir_archivo(ruta, json.dumps(datos, indent=2, ensure_ascii=False).encode())
+
+
+def escribir_archivo(ruta, contenido):
+    """Sustituye un archivo de una vez: se escribe aparte (privado desde el principio y con nombre único,
+    para que dos hilos no se pisen) y solo al final recibe su nombre. Un corte no lo deja a medias."""
     ruta.parent.mkdir(parents=True, exist_ok=True)
-    tmp = ruta.with_suffix(ruta.suffix + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(datos, f, indent=2, ensure_ascii=False)
-    tmp.replace(ruta)
+    tmp = ruta.with_name(f".{ruta.name}.{secrets.token_hex(4)}.tmp")
     try:
-        ruta.chmod(0o600)  # solo tu usuario del Mac puede leerlo
-    except OSError:
-        pass
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "wb") as f:
+            f.write(contenido)
+            f.flush()
+            os.fsync(f.fileno())
+        tmp.replace(ruta)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
+@contextmanager
+def editar_json(ruta):
+    """Lee, deja cambiar y guarda un JSON sin que otro hilo se cuele en medio (si no, se perderían cambios).
+    Solo escribe si algo ha cambiado y no guarda nada si hay un error. No hacer dentro nada lento."""
+    with _cerrojo:
+        datos = _leer(ruta, {})
+        antes = json.dumps(datos)
+        yield datos
+        if json.dumps(datos) != antes:
+            _escribir(ruta, datos)
 
 
 def a_slug(texto, maximo=20):
@@ -121,10 +145,8 @@ def crear_cuenta(nombre):
 
 
 def renombrar_cuenta(cuenta, nombre):
-    ruta = carpeta_cuenta(cuenta) / "cuenta.json"
-    meta = _leer(ruta, {})
-    meta["nombre"] = nombre.strip()
-    _escribir(ruta, meta)
+    with editar_json(carpeta_cuenta(cuenta) / "cuenta.json") as meta:
+        meta["nombre"] = nombre.strip()
 
 
 # ---------------------------------------------------------------- bóveda cifrada
@@ -135,10 +157,8 @@ def renombrar_cuenta(cuenta, nombre):
 # carpeta datos/ no sirve de nada sin la clave.
 # En un Mac sin la librería «cryptography» se usa el Llavero de macOS como respaldo.
 
-import os
-import sys
-
 RUTA_BOVEDA = DATOS / "boveda.cifrada"
+_boveda_leida = (None, {})  # (marca del archivo, secretos): descifrar solo cuando cambia
 
 
 def _clave_maestra():
@@ -158,28 +178,35 @@ def _fernet():
 
 
 def _usar_llavero():
-    return _fernet() is None and sys.platform == "darwin"
+    return sys.platform == "darwin" and _fernet() is None
+
+
+def _marca_boveda():
+    try:
+        st = RUTA_BOVEDA.stat()
+    except OSError:
+        return None
+    return str(RUTA_BOVEDA), st.st_ino, st.st_mtime_ns, st.st_size, _clave_maestra()
 
 
 def _boveda_cargar():
+    """Todos los secretos. Quien los cambie debe trabajar sobre una copia."""
+    global _boveda_leida
+    marca = _marca_boveda()
+    if marca and marca[-1] and marca == _boveda_leida[0]:
+        return _boveda_leida[1]
     f = _fernet()
     if f is None:
         raise RuntimeError("No hay clave maestra para la bóveda (falta /run/secrets/clave_maestra).")
     if not RUTA_BOVEDA.exists():
         return {}
-    return json.loads(f.decrypt(RUTA_BOVEDA.read_bytes()).decode())
+    datos = json.loads(f.decrypt(RUTA_BOVEDA.read_bytes()).decode())
+    _boveda_leida = (marca, datos)
+    return datos
 
 
 def _boveda_guardar_todo(datos):
-    f = _fernet()
-    RUTA_BOVEDA.parent.mkdir(parents=True, exist_ok=True)
-    tmp = RUTA_BOVEDA.with_suffix(".tmp")
-    tmp.write_bytes(f.encrypt(json.dumps(datos).encode()))
-    tmp.replace(RUTA_BOVEDA)
-    try:
-        RUTA_BOVEDA.chmod(0o600)
-    except OSError:
-        pass
+    escribir_archivo(RUTA_BOVEDA, _fernet().encrypt(json.dumps(datos).encode()))
 
 
 def boveda_guardar(clave, valor, cuenta=None):
@@ -193,7 +220,7 @@ def boveda_guardar(clave, valor, cuenta=None):
             raise RuntimeError(f"No se pudo guardar en el Llavero de macOS: {r.stderr.strip()}")
         return
     with _cerrojo:
-        datos = _boveda_cargar()
+        datos = copy.deepcopy(_boveda_cargar())
         datos.setdefault(cuenta, {})[clave] = valor
         _boveda_guardar_todo(datos)
 
@@ -216,20 +243,9 @@ def boveda_borrar(clave, cuenta=None):
                         "-a", f"{cuenta}:{clave}"], capture_output=True, timeout=20)
         return
     with _cerrojo:
-        datos = _boveda_cargar()
+        datos = copy.deepcopy(_boveda_cargar())
         if datos.get(cuenta, {}).pop(clave, None) is not None:
             _boveda_guardar_todo(datos)
-
-
-def boveda_exportar_cuenta(cuenta):
-    """Todos los secretos de una cuenta (para trasladarla a otro servidor)."""
-    if _usar_llavero():
-        claves = ["nuki_token", "twilio_token", "waha_api_key"]
-        cfg = _leer(carpeta_cuenta(cuenta) / "config.json", {}) if cuenta != CUENTA_SISTEMA else {}
-        claves += [f"callmebot:{d['id']}" for d in cfg.get("destinatarios", [])]
-        return {c: v for c in claves if (v := boveda_leer(c, cuenta))}
-    with _cerrojo:
-        return dict(_boveda_cargar().get(cuenta, {}))
 
 
 # ---------------------------------------------------------------- sistema (ajustes comunes)
@@ -240,6 +256,11 @@ def leer_sistema():
 
 def guardar_sistema(datos):
     _escribir(RUTA_SISTEMA, datos)
+
+
+def editar_sistema():
+    """with editar_sistema() as s: … cambia los ajustes comunes sin pisar los cambios de otros hilos."""
+    return editar_json(RUTA_SISTEMA)
 
 
 # ---------------------------------------------------------------- usuarios
@@ -327,8 +348,9 @@ def verificar_password(usuario, password):
     return u if hmac.compare_digest(calculado, u["hash"]) else None
 
 
-def cambiar_password(usuario, nueva):
-    """Cambia la contraseña y anula todas las sesiones del usuario. Devuelve la marca nueva de sesiones."""
+def cambiar_password(usuario, nueva, quitar_passkeys=False):
+    """Cambia la contraseña y anula todas las sesiones del usuario. Devuelve la marca nueva de sesiones.
+    `quitar_passkeys`: al restablecerla sin saber la anterior (puede que se haya perdido el dispositivo)."""
     validar_password(nueva)
     with _cerrojo:
         lista = leer_usuarios()
@@ -336,6 +358,8 @@ def cambiar_password(usuario, nueva):
             if u["usuario"] == usuario:
                 u.update(_hash(nueva))
                 u["sesiones_gen"] = _nueva_generacion()
+                if quitar_passkeys:
+                    u.pop("passkeys", None)
                 _guardar_usuarios(lista)
                 return u["sesiones_gen"]
     raise RuntimeError("Usuario no encontrado.")
@@ -386,7 +410,6 @@ def tiene_pin(usuario):
 
 def comprobar_pin(usuario, pin):
     """Devuelve (correcto, mensaje). Tras 3 fallos seguidos bloquea 15 minutos."""
-    import time
     u = buscar_usuario(usuario)
     if not u or not u.get("pin_tg"):
         return False, "No tienes PIN puesto. Ponlo en el panel: Ajustes → Comunicación → «La puerta desde Telegram»."
@@ -463,10 +486,9 @@ def migrar_si_hace_falta(log=print):
     if waha:
         if waha.get("api_key"):
             boveda_guardar("waha_api_key", waha["api_key"], CUENTA_SISTEMA)
-        sistema = leer_sistema()
-        sistema["waha"] = {"url": waha.get("url", "http://127.0.0.1:3000"),
-                           "sesion": waha.get("sesion", "default")}
-        guardar_sistema(sistema)
+        with editar_sistema() as sistema:
+            sistema["waha"] = {"url": waha.get("url", "http://127.0.0.1:3000"),
+                               "sesion": waha.get("sesion", "default")}
     for d in cfg.get("destinatarios", []):
         if d.get("callmebot_apikey"):
             boveda_guardar(f"callmebot:{d['id']}", d.pop("callmebot_apikey"), CUENTA_PRINCIPAL)

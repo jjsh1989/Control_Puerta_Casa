@@ -88,9 +88,8 @@ def revisar_vigia(respuesta, latiendo_desde, ahora=None):
         except Exception:
             pass
     if enviados:
-        s = cuentas.leer_sistema()
-        s[CLAVE_SISTEMA] = parado
-        cuentas.guardar_sistema(s)
+        with cuentas.editar_sistema() as s:
+            s[CLAVE_SISTEMA] = parado
         nk.log(texto)
         return texto
     return None

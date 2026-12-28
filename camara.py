@@ -122,9 +122,8 @@ def guardar_credenciales(usuario, password):
         raise RuntimeError("Escribe la contraseña de la cuenta de Eufy.")
     if password:
         cuentas.boveda_guardar("eufy_password", password, cuentas.CUENTA_SISTEMA)
-    s = cuentas.leer_sistema()
-    s.setdefault("eufy", {})["usuario"] = usuario
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        s.setdefault("eufy", {})["usuario"] = usuario
     _escribir_archivos_cred()
 
 
@@ -146,9 +145,8 @@ def _escribir_archivos_cred():
 
 def quitar_credenciales():
     cuentas.boveda_borrar("eufy_password", cuentas.CUENTA_SISTEMA)
-    s = cuentas.leer_sistema()
-    s.pop("eufy", None)
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        s.pop("eufy", None)
     shutil.rmtree(CARPETA_CRED, ignore_errors=True)
 
 
@@ -176,9 +174,8 @@ def poner_ubicacion(lat, lon):
     lat, lon = round(float(lat), 3), round(float(lon), 3)
     if not (-66 <= lat <= 66 and -180 <= lon <= 180):
         raise RuntimeError("Ubicación no válida (latitud entre -66 y 66, longitud entre -180 y 180).")
-    s = cuentas.leer_sistema()
-    s.setdefault("eufy", {})["ubicacion"] = {"lat": lat, "lon": lon}
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        s.setdefault("eufy", {})["ubicacion"] = {"lat": lat, "lon": lon}
     return lat, lon
 
 
@@ -187,32 +184,31 @@ def cuenta_de(serial):
 
 
 def asignar(serial, cuenta=None, predeterminada=None, movimiento=None, tipos=None, previo=None, luz_auto=None):
-    s = cuentas.leer_sistema()
-    disp = s.setdefault("eufy", {}).setdefault("dispositivos", {})
-    d = disp.setdefault(serial, {"cuenta": cuentas.CUENTA_PRINCIPAL})
-    if cuenta and cuenta != d.get("cuenta"):
-        d["cuenta"] = cuenta
-        d["predeterminada"] = False  # al cambiar de casa deja de ser la predeterminada de la anterior
-    if movimiento is not None:
-        d["movimiento"] = bool(movimiento)
-    if luz_auto is not None:
-        d["luz_auto"] = bool(luz_auto)
-        if not luz_auto and "FOCO" in globals():
-            FOCO.manual(serial)
-    if previo is not None:
-        if int(previo) not in PREVIOS_VALIDOS:
-            raise RuntimeError("Segundos antes del aviso no válidos.")
-        d["previo"] = int(previo)
-    if tipos is not None:
-        validos = {t for t, _ in TIPOS_DETECCION}
-        d["tipos"] = sorted({t for t in tipos if t in validos})
-    if predeterminada is not None:
-        if predeterminada:  # solo una predeterminada por casa
-            for sn, otra in disp.items():
-                if sn != serial and otra.get("cuenta", cuentas.CUENTA_PRINCIPAL) == d["cuenta"]:
-                    otra["predeterminada"] = False
-        d["predeterminada"] = bool(predeterminada)
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        disp = s.setdefault("eufy", {}).setdefault("dispositivos", {})
+        d = disp.setdefault(serial, {"cuenta": cuentas.CUENTA_PRINCIPAL})
+        if cuenta and cuenta != d.get("cuenta"):
+            d["cuenta"] = cuenta
+            d["predeterminada"] = False  # al cambiar de casa deja de ser la predeterminada de la anterior
+        if movimiento is not None:
+            d["movimiento"] = bool(movimiento)
+        if luz_auto is not None:
+            d["luz_auto"] = bool(luz_auto)
+            if not luz_auto and "FOCO" in globals():
+                FOCO.manual(serial)
+        if previo is not None:
+            if int(previo) not in PREVIOS_VALIDOS:
+                raise RuntimeError("Segundos antes del aviso no válidos.")
+            d["previo"] = int(previo)
+        if tipos is not None:
+            validos = {t for t, _ in TIPOS_DETECCION}
+            d["tipos"] = sorted({t for t in tipos if t in validos})
+        if predeterminada is not None:
+            if predeterminada:  # solo una predeterminada por casa
+                for sn, otra in disp.items():
+                    if sn != serial and otra.get("cuenta", cuentas.CUENTA_PRINCIPAL) == d["cuenta"]:
+                        otra["predeterminada"] = False
+            d["predeterminada"] = bool(predeterminada)
     if previo is not None and "MEMORIA" in globals():
         MEMORIA.poner_previo(serial, d["previo"])
 
@@ -262,7 +258,7 @@ def _actualizar_evento(cuenta, ident, **cambios):
         if e.get("id") == ident:
             e.update(cambios)
             lineas[i] = json.dumps(e, ensure_ascii=False)
-    ruta.write_text("\n".join(lineas) + "\n", encoding="utf-8")
+    cuentas.escribir_archivo(ruta, ("\n".join(lineas) + "\n").encode())
 
 
 def leer_eventos(cuenta, limite=50):
@@ -295,7 +291,7 @@ def _todas_lineas(cuenta):
 
 
 def _escribir_eventos(ruta, eventos):
-    ruta.write_text("".join(json.dumps(e, ensure_ascii=False) + "\n" for e in eventos), encoding="utf-8")
+    cuentas.escribir_archivo(ruta, "".join(json.dumps(e, ensure_ascii=False) + "\n" for e in eventos).encode())
 
 
 def _borrar_archivos(cuenta, e):
@@ -378,20 +374,19 @@ def texto_borrado():
 def poner_borrado(modo, dia=None, hora=None):
     if modo not in ("dias", "semanal"):
         raise RuntimeError("Modo de borrado no válido.")
-    s = cuentas.leer_sistema()
-    b = s.setdefault("eufy", {}).setdefault("borrado", {})
-    b["modo"] = modo
-    if dia is not None:
-        if not 0 <= int(dia) <= 6:
-            raise RuntimeError("Día no válido.")
-        b["dia"] = int(dia)
-    if hora is not None:
-        if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(hora)):
-            raise RuntimeError("Hora no válida (HH:MM).")
-        b["hora"] = hora
-    if modo == "semanal":  # empieza a contar desde ahora: la primera pasada es la próxima vez que toque
-        b["ultimo"] = datetime.now().astimezone().isoformat(timespec="seconds")
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        b = s.setdefault("eufy", {}).setdefault("borrado", {})
+        b["modo"] = modo
+        if dia is not None:
+            if not 0 <= int(dia) <= 6:
+                raise RuntimeError("Día no válido.")
+            b["dia"] = int(dia)
+        if hora is not None:
+            if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", str(hora)):
+                raise RuntimeError("Hora no válida (HH:MM).")
+            b["hora"] = hora
+        if modo == "semanal":  # empieza a contar desde ahora: la primera pasada es la próxima vez que toque
+            b["ultimo"] = datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def _toca_semanal(ahora=None):
@@ -412,9 +407,8 @@ def _toca_semanal(ahora=None):
 
 
 def _marcar_semanal_hecho():
-    s = cuentas.leer_sistema()
-    s.setdefault("eufy", {}).setdefault("borrado", {})["ultimo"] = datetime.now().astimezone().isoformat(timespec="seconds")
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        s.setdefault("eufy", {}).setdefault("borrado", {})["ultimo"] = datetime.now().astimezone().isoformat(timespec="seconds")
 
 
 def evento(cuenta, ident):
@@ -441,9 +435,8 @@ def poner_dias_guardar(dias):
     dias = int(dias)
     if not 3 <= dias <= 365:
         raise RuntimeError("Entre 3 y 365 días.")
-    s = cuentas.leer_sistema()
-    s.setdefault("eufy", {})["dias_guardar"] = dias
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        s.setdefault("eufy", {})["dias_guardar"] = dias
 
 
 def uso_disco():
@@ -510,14 +503,13 @@ def silenciada(sn):
 
 
 def silenciar(sn, segundos=3600):
-    s = cuentas.leer_sistema()
-    sil = {k: v for k, v in (s.get("camara_silencio") or {}).items() if v > time.time()}
-    if segundos:
-        sil[sn] = time.time() + segundos
-    else:
-        sil.pop(sn, None)
-    s["camara_silencio"] = sil
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        sil = {k: v for k, v in (s.get("camara_silencio") or {}).items() if v > time.time()}
+        if segundos:
+            sil[sn] = time.time() + segundos
+        else:
+            sil.pop(sn, None)
+        s["camara_silencio"] = sil
     return sil.get(sn, 0)
 
 
@@ -632,6 +624,8 @@ class Cliente(threading.Thread):
                 self.error = "" if "Connection refused" in str(e) or "Name or service" in str(e) else str(e)[:200]
             self.conectado = self.driver = False
             self.emitiendo.clear()  # con el puente nuevo no hay ningún directo en marcha
+            for ev, _ in list(self.pendientes.values()):
+                ev.set()  # sin conexión no va a llegar la respuesta: que no esperen
             try:
                 self.ws and self.ws.close()
             except Exception:
@@ -648,12 +642,16 @@ class Cliente(threading.Thread):
     def comando(self, orden, timeout=30, **datos):
         ident = secrets.token_hex(6)
         ev = threading.Event()
-        self.pendientes[ident] = [ev, None]
-        self._enviar({"messageId": ident, "command": orden, **datos})
-        if not ev.wait(timeout):
+        pendiente = self.pendientes[ident] = [ev, None]
+        try:
+            self._enviar({"messageId": ident, "command": orden, **datos})
+            if not ev.wait(timeout):
+                raise RuntimeError(f"Eufy no respondió a {orden}")
+        finally:
             self.pendientes.pop(ident, None)
-            raise RuntimeError(f"Eufy no respondió a {orden}")
-        r = self.pendientes.pop(ident)[1]
+        r = pendiente[1]
+        if r is None:
+            raise RuntimeError(f"Se cortó la conexión con las cámaras durante {orden}")
         if not r.get("success"):
             raise RuntimeError(f"Eufy: {r.get('errorCode') or r.get('message') or 'error'}")
         return r.get("result") or {}
@@ -702,9 +700,9 @@ class Cliente(threading.Thread):
                     self.estaciones[sn] = {k: v for k, v in (r.get("properties") or {}).items() if k not in ("lanIpAddress", "macAddress")}
                 else:
                     self.meta_est[sn] = r.get("properties") or {}
-            elif ident in self.pendientes:
-                self.pendientes[ident][1] = m
-                self.pendientes[ident][0].set()
+            elif pendiente := self.pendientes.get(ident):
+                pendiente[1] = m
+                pendiente[0].set()
         elif tipo == "event":
             self._evento(m.get("event") or {})
 
@@ -1417,8 +1415,8 @@ def enviar_con_camara(cfg, tipo, detalle, momento, ident_existente=None, foto=No
     if con_clip and sn and CLIENTE.driver:
         def grabar():
             mp4 = CLIENTE.clip(sn, desde=momento.timestamp())
-            if mp4 and _duracion(mp4) < CLIP_MINIMO:
-                nk.log(f"Eufy: el clip del aviso de las {momento:%H:%M:%S} dura {_duracion(mp4):.1f} s; no se manda")
+            if mp4 and (dura := _duracion(mp4)) < CLIP_MINIMO:
+                nk.log(f"Eufy: el clip del aviso de las {momento:%H:%M:%S} dura {dura:.1f} s; no se manda")
                 mp4 = None
             if not mp4:
                 nk.log(f"Eufy: el aviso de las {momento:%H:%M:%S} va sin clip: no llegó vídeo de "

@@ -15,11 +15,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
-          python-version: "3.12"
+          python-version: "3.14"
       - name: Dependencias (las mismas versiones que el Dockerfile)
-        run: pip install "cryptography==43.0.3" "websocket-client==1.8.0" "paho-mqtt==2.1.0"
+        run: pip install "cryptography==51.0.1" "websocket-client==1.9.2" "paho-mqtt==2.2.0" "fido2==2.3.0"
       - name: Pruebas
         run: python -m unittest discover -s tests -v

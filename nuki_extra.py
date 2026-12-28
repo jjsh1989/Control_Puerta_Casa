@@ -261,9 +261,7 @@ def revisar_programaciones(cfg, avisar):
     if not progs:
         return
     ahora = datetime.now().astimezone()
-    estado = nk.cargar_json(nk.ruta_estado(), {})
-    hechas = estado.get("_programaciones") or {}
-    cambios = False
+    hechas = nk.cargar_json(nk.ruta_estado(), {}).get("_programaciones") or {}
     for p in progs:
         prevista = ahora.replace(hour=nk._min(p["hora"]) // 60, minute=nk._min(p["hora"]) % 60, second=0, microsecond=0)
         if prevista > ahora:
@@ -272,7 +270,8 @@ def revisar_programaciones(cfg, avisar):
         if prevista.weekday() not in p["dias"] or hechas.get(p["id"]) == clave:
             continue
         hechas[p["id"]] = clave
-        cambios = True
+        with nk.editar_estado() as estado:  # antes de hacerla: si el panel se reinicia, no se repite
+            estado.setdefault("_programaciones", {})[p["id"]] = clave
         if ahora - prevista > MARGEN:
             continue  # demasiado tarde (servidor apagado): no se hace con retraso
         try:
@@ -285,10 +284,6 @@ def revisar_programaciones(cfg, avisar):
                 avisar(texto)
             except Exception:
                 pass
-    if cambios:
-        estado = nk.cargar_json(nk.ruta_estado(), {})
-        estado["_programaciones"] = hechas
-        nk.guardar_json(nk.ruta_estado(), estado)
 
 
 def ejecutar(cfg, p):

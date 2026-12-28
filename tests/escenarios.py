@@ -2,7 +2,9 @@
 Cada uno simula los servicios externos, hace lo que haría el panel y devuelve lo observado;
 las comprobaciones están en los test_*.py. Todos los datos son ficticios."""
 import itertools
+import json
 import os
+from datetime import datetime, timezone
 
 import cuentas
 import nuki_codigos as nk
@@ -387,4 +389,202 @@ def camara_sin_confirmar():
         obs["foco"] = "aceptado"
     except RuntimeError as e:
         obs["foco"] = str(e)
+    return obs
+
+
+# ---------------------------------------------------------------- datos compartidos entre hilos
+
+def cambios_a_la_vez():
+    """Muchos hilos cambian a la vez los ajustes comunes, el estado y la bóveda: no se pierde ningún cambio."""
+    import threading
+    casa = cuentas.crear_cuenta("Casa de prueba")
+
+    def trabajar(n):
+        with cuentas.en_cuenta(casa):
+            for i in range(10):
+                with cuentas.editar_sistema() as s:
+                    s.setdefault("prueba", {})[f"{n}-{i}"] = 1
+                nk.apuntar_codigo(f"{n}{i}", {"id": "p", "nombre": "P"}, "fijo", "x", datetime.now(timezone.utc), None)
+            cuentas.boveda_guardar(f"clave{n}", str(n))
+    hilos = [threading.Thread(target=trabajar, args=(n,)) for n in range(8)]
+    [h.start() for h in hilos]
+    [h.join() for h in hilos]
+    try:
+        with cuentas.editar_sistema() as s:
+            s["a_medias"] = True
+            raise RuntimeError("fallo a mitad")
+    except RuntimeError:
+        pass
+    with cuentas.en_cuenta(casa):
+        return {"sistema": len(cuentas.leer_sistema()["prueba"]), "codigos": len(nk.historial_codigos()),
+                "secretos": [cuentas.boveda_leer(f"clave{n}") for n in range(8)],
+                "a_medias": "a_medias" in cuentas.leer_sistema(),
+                "permisos": oct(cuentas.RUTA_SISTEMA.stat().st_mode & 0o777),
+                "restos": [p.name for p in cuentas.DATOS.rglob("*.tmp")]}
+
+
+def eufy_se_corta():
+    """Si se corta la conexión con las cámaras, la orden en curso falla enseguida y no deja nada apuntado."""
+    import threading
+    import time
+    import camara
+    c = camara.Cliente()
+    c._enviar = lambda m: threading.Timer(0.2, lambda: [ev.set() for ev, _ in list(c.pendientes.values())]).start()
+    t0 = time.time()
+    try:
+        c.comando("device.x", timeout=20)
+        error = ""
+    except RuntimeError as e:
+        error = str(e)
+    obs = {"error": error, "rapido": time.time() - t0 < 5, "pendientes": len(c.pendientes)}
+    c._mensaje({"type": "result", "messageId": "llega-tarde", "success": True})  # no debe romper la conexión
+    c._enviar = lambda m: c._mensaje({"type": "result", "messageId": m["messageId"], "success": True, "result": {"v": 7}})
+    obs["normal"] = c.comando("device.x")
+    return obs
+
+
+# ---------------------------------------------------------------- servidor web y passkeys
+
+def _servidor_web():
+    import http.client
+    import threading
+    import panel
+    panel.time.sleep = lambda s: None
+    servidor = panel.ThreadingHTTPServer(("127.0.0.1", 0), panel.Manejador)
+    threading.Thread(target=servidor.serve_forever, daemon=True).start()
+
+    def pedir(metodo, ruta, cuerpo=None, host="puerta.prueba.ts.net", **cabeceras):
+        con = http.client.HTTPConnection("127.0.0.1", servidor.server_port, timeout=20)
+        datos = cuerpo if isinstance(cuerpo, (bytes, type(None))) else json.dumps(cuerpo).encode()
+        con.request(metodo, ruta, datos, {"Host": host, **cabeceras})
+        r = con.getresponse()
+        crudo = r.read()
+        try:
+            crudo = json.loads(crudo)
+        except ValueError:
+            pass
+        return r.status, dict(r.getheaders()), crudo
+
+    def entrar(usuario, password):
+        _, cab, _ = pedir("POST", "/api/entrar", {"usuario": usuario, "password": password})
+        return sesion(cab)
+
+    def sesion(cab):
+        galleta = cab["Set-Cookie"].split(";")[0]
+        yo = pedir("GET", "/api/yo", Cookie=galleta)[2]["resultado"]
+        return {"Cookie": galleta, "X-CSRF": yo["csrf"]}, yo["usuario"]
+    return pedir, entrar, sesion
+
+
+def servidor_web():
+    import gzip
+    import threading
+    import camara
+    casa = cuentas.crear_cuenta("Casa de prueba")
+    cuentas.crear_usuario("admin1", "Admin", "contraseña-ficticia", "admin", casa)
+    pedir, entrar, _ = _servidor_web()
+    obs = {}
+    _, _, entera = pedir("GET", "/")
+    _, cab, comprimida = pedir("GET", "/", **{"Accept-Encoding": "gzip, br"})
+    obs["gzip"] = cab.get("Content-Encoding") == "gzip" and gzip.decompress(comprimida) == entera
+    obs["raros"] = [pedir("POST", "/api/entrar", c)[0] for c in (b"[1]", b"no-json", {"usuario": 5}, {"password": ["x"]})]
+    c, _ = entrar("admin1", "contraseña-ficticia")
+    contenido = bytes(range(256)) * 4000
+    (camara.carpeta(casa) / "a1.mp4").write_bytes(contenido)
+
+    def trozo(rango):
+        est, cab, datos = pedir("GET", "/api/camara/archivo/a1.mp4?csrf=" + c["X-CSRF"], Cookie=c["Cookie"], **({"Range": rango} if rango else {}))
+        return est, cab.get("Content-Range"), len(datos) if isinstance(datos, bytes) else datos
+    obs["trozos"] = [trozo(r) for r in (None, "bytes=0-99", "bytes=1023900-", "bytes=-50", "bytes=9999999-", "bytes=-")]
+    # muchos intentos a la vez no se saltan el límite
+    estados = []
+    hilos = [threading.Thread(target=lambda: estados.append(
+        pedir("POST", "/api/entrar", {"usuario": "admin1", "password": "mala"})[0])) for _ in range(12)]
+    [h.start() for h in hilos]
+    [h.join() for h in hilos]
+    obs["intentos"] = [estados.count(401), estados.count(429)]
+    return obs
+
+
+class _Dispositivo:
+    """Un móvil de mentira que crea y usa una passkey."""
+
+    def __init__(self, sitio):
+        from cryptography.hazmat.primitives.asymmetric import ec
+        self.sitio, self.privada, self.ident = sitio, ec.generate_private_key(ec.SECP256R1()), os.urandom(16)
+
+    @staticmethod
+    def b64(b):
+        import base64
+        return base64.urlsafe_b64encode(b).decode().rstrip("=")
+
+    def _cliente(self, tipo, reto, origen):
+        return json.dumps({"type": tipo, "challenge": reto, "origin": origen or f"https://{self.sitio}",
+                           "crossOrigin": False}).encode()
+
+    def _datos(self, banderas, contador=0):
+        import hashlib
+        return hashlib.sha256(self.sitio.encode()).digest() + bytes([banderas]) + contador.to_bytes(4, "big")
+
+    def crear(self, opciones):
+        from fido2 import cbor
+        from fido2.cose import ES256
+        clave = cbor.encode(dict(ES256.from_cryptography_key(self.privada.public_key())))
+        datos = self._datos(0x45) + bytes(16) + len(self.ident).to_bytes(2, "big") + self.ident + clave
+        return {"id": self.b64(self.ident), "rawId": self.b64(self.ident), "type": "public-key", "response": {
+            "clientDataJSON": self.b64(self._cliente("webauthn.create", opciones["challenge"], None)),
+            "attestationObject": self.b64(cbor.encode({"fmt": "none", "attStmt": {}, "authData": datos}))}}
+
+    def firmar(self, opciones, banderas=0x05, origen=None, contador=0):
+        import hashlib
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import ec
+        cliente, datos = self._cliente("webauthn.get", opciones["challenge"], origen), self._datos(banderas, contador)
+        firma = self.privada.sign(datos + hashlib.sha256(cliente).digest(), ec.ECDSA(hashes.SHA256()))
+        return {"id": self.b64(self.ident), "rawId": self.b64(self.ident), "type": "public-key", "response": {
+            "clientDataJSON": self.b64(cliente), "authenticatorData": self.b64(datos), "signature": self.b64(firma)}}
+
+
+def entrar_con_passkey():
+    casa = cuentas.crear_cuenta("Casa de prueba")
+    cuentas.crear_usuario("admin1", "Admin", "contraseña-ficticia", "admin", casa)
+    cuentas.crear_usuario("gestor1", "Gestor", "contraseña-gestor", "gestor", casa)
+    pedir, entrar, sesion = _servidor_web()
+    movil, obs = _Dispositivo("puerta.prueba.ts.net"), {}
+    c, _ = entrar("gestor1", "contraseña-gestor")
+    obs["sin_sesion"] = pedir("POST", "/api/passkey/alta", {"password": "contraseña-gestor"})[0]
+    obs["password_mala"] = pedir("POST", "/api/passkey/alta", {"password": "otra"}, **c)[0]
+    alta = pedir("POST", "/api/passkey/alta", {"password": "contraseña-gestor"}, **c)[2]["resultado"]
+    obs["exige_comprobar"] = alta["opciones"]["authenticatorSelection"]["userVerification"]
+    otro, _ = entrar("admin1", "contraseña-ficticia")  # el reto de un usuario no le sirve a otro
+    obs["reto_de_otro"] = pedir("POST", "/api/passkey/alta/fin", {"reto": alta["reto"], "respuesta": movil.crear(alta["opciones"])}, **otro)[0]
+    alta = pedir("POST", "/api/passkey/alta", {"password": "contraseña-gestor"}, **c)[2]["resultado"]
+    obs["alta"] = pedir("POST", "/api/passkey/alta/fin", {"reto": alta["reto"], "nombre": "Mi móvil",
+                                                         "respuesta": movil.crear(alta["opciones"])}, **c)[0]
+    lista = pedir("GET", "/api/passkeys", **c)[2]["resultado"]
+    obs["lista"] = [sorted(p) for p in lista]
+
+    def probar(host="puerta.prueba.ts.net", quien=movil, repetir=False, **k):
+        r = pedir("POST", "/api/passkey/inicio", {}, host=host)[2]["resultado"]
+        envio = {"reto": r["reto"], "respuesta": quien.firmar(r["opciones"], **k)}
+        est, cab, _ = pedir("POST", "/api/passkey/entrar", envio, host=host)
+        if repetir:
+            return pedir("POST", "/api/passkey/entrar", envio, host=host)[0]
+        return [est, sesion(cab)[1] if est == 200 else None]
+    obs["entra"] = probar()
+    obs["repetida"] = probar(repetir=True)
+    obs["sin_comprobar_persona"] = probar(banderas=0x01)[0]
+    obs["web_falsa"] = probar(origen="https://puerta-falsa.example")[0]
+    obs["otra_direccion"] = probar(host="otra.prueba.ts.net")[0]
+    impostor = _Dispositivo("puerta.prueba.ts.net")
+    impostor.ident = movil.ident  # conoce el identificador, pero no la clave
+    obs["firma_falsa"] = probar(quien=impostor)[0]
+    obs["desconocida"] = probar(quien=_Dispositivo("puerta.prueba.ts.net"))[0]
+    obs["por_ip"] = pedir("POST", "/api/passkey/inicio", {}, host="127.0.0.1")[0]
+    obs["contador"] = [probar(contador=5)[0], probar(contador=5)[0], probar(contador=6)[0]]
+    # la contraseña cambiada por uno mismo las conserva; restablecida por el administrador, las quita
+    cuentas.cambiar_password("gestor1", "contraseña-nueva-1")
+    obs["tras_cambiar"] = probar(contador=7)[0]
+    pedir("POST", "/api/admin/usuario/gestor1/password", {"password": "contraseña-nueva-2"}, **otro)
+    obs["tras_restablecer"] = probar(contador=8)[0]
     return obs

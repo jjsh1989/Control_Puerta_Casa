@@ -31,7 +31,7 @@ cada prueba monta una instalación en una carpeta temporal y la borra al acabar.
 En local, con Python 3.12:
 
 ```bash
-pip install "cryptography==43.0.3" "websocket-client==1.8.0" "paho-mqtt==2.1.0"
+pip install "cryptography==51.0.1" "websocket-client==1.9.2" "paho-mqtt==2.2.0" "fido2==2.3.0"
 python3 -m unittest discover -s tests -v
 ```
 

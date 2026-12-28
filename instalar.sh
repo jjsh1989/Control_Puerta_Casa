@@ -60,7 +60,7 @@ chmod 700 datos secretos; chmod 400 secretos/clave_maestra
 if [ ! -f .env ]; then
   ARQ=$(uname -m)
   # WhatsApp con versión fija (la probada); en ARM no hay versión probada y se usa la última
-  IMAGEN="devlikeapro/waha:noweb@sha256:0d64cce14a922f61bb9a620474086d1f5695f2522e7e1088704e6eca3a085d0c"
+  IMAGEN="devlikeapro/waha:noweb@sha256:64aa714ae0c25441e2e94f2bcc91ad2174656c5598d7861be4052c9fe5b53022"
   if [ "$ARQ" = "aarch64" ] || [ "$ARQ" = "arm64" ]; then IMAGEN="devlikeapro/waha:noweb-arm"; fi
   cat > .env <<EOF
 TZ=Europe/Madrid

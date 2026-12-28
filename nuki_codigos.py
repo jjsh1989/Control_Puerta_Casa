@@ -36,6 +36,7 @@ import cuentas
 
 CARPETA = Path(__file__).resolve().parent
 RUTA_LOG = cuentas.DATOS / "registro.log"
+MAX_LOG = 5 * 1024 * 1024
 
 
 def ruta_config():
@@ -165,9 +166,8 @@ def sanear_registros_si_hace_falta():
     if s.get("registros_saneados", 0) >= VERSION_SANEADO:
         return
     n = sanear_registros()
-    s = cuentas.leer_sistema()
-    s["registros_saneados"] = VERSION_SANEADO
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        s["registros_saneados"] = VERSION_SANEADO
     if n:
         log(f"Registros: retirados códigos y mensajes de {n} líneas antiguas")
 
@@ -234,6 +234,8 @@ def log(mensaje):
     print(linea)
     try:
         RUTA_LOG.parent.mkdir(parents=True, exist_ok=True)
+        if RUTA_LOG.exists() and RUTA_LOG.stat().st_size > MAX_LOG:  # se conserva el anterior y se empieza otro
+            RUTA_LOG.replace(RUTA_LOG.with_name("registro.anterior.log"))
         with open(RUTA_LOG, "a", encoding="utf-8") as f:
             f.write(linea + "\n")
     except OSError:
@@ -249,6 +251,11 @@ def cargar_json(ruta, por_defecto):
 
 def guardar_json(ruta, datos):
     cuentas._escribir(ruta, datos)
+
+
+def editar_estado():
+    """with editar_estado() as estado: … cambia estado.json de la cuenta actual sin pisar a otros hilos."""
+    return cuentas.editar_json(ruta_estado())
 
 
 CONFIG_INICIAL = {
@@ -661,55 +668,49 @@ def codigos_usados():
 
 def sembrar_historial(config):
     """Si el historial de códigos está vacío, lo rellena con los códigos que ya existían."""
-    estado = cargar_json(ruta_estado(), {})
-    if estado.get(CLAVE_CODIGOS):
-        return
-    lista = []
-    for d in config.get("destinatarios", []):
-        info = estado.get(d["id"], {})
-        if info.get("codigo"):
-            lista.append({"codigo": str(info["codigo"]), "persona_id": d["id"], "persona": d["nombre"],
-                          "tipo": "fijo" if d.get("fijo") else ("semanal" if d.get("automatico", True) else "temporal"),
-                          "nombre_auth": nombre_auth_de(config, d), "desde": info.get("creado"),
-                          "hasta": info.get("caduca"), "motivo": "", "baja": None, "nombre_baja": None, "retirado": None})
-    for i in estado.get(CLAVE_INVITADOS, []):
-        nombre = next((d["nombre"] for d in config.get("destinatarios", []) if d["id"] == i["inquilino"]), i["inquilino"])
-        lista.append({"codigo": str(i["codigo"]), "persona_id": i["inquilino"], "persona": f"Invitado de {nombre}",
-                      "tipo": "invitado", "nombre_auth": i["nombre_auth"], "desde": i.get("creado"), "hasta": i.get("hasta"),
-                      "motivo": i.get("motivo", ""), "baja": None, "nombre_baja": None, "retirado": None})
-    if lista:
-        estado[CLAVE_CODIGOS] = lista
-        guardar_json(ruta_estado(), estado)
+    with editar_estado() as estado:
+        if estado.get(CLAVE_CODIGOS):
+            return
+        lista = []
+        for d in config.get("destinatarios", []):
+            info = estado.get(d["id"], {})
+            if info.get("codigo"):
+                lista.append({"codigo": str(info["codigo"]), "persona_id": d["id"], "persona": d["nombre"],
+                              "tipo": "fijo" if d.get("fijo") else ("semanal" if d.get("automatico", True) else "temporal"),
+                              "nombre_auth": nombre_auth_de(config, d), "desde": info.get("creado"),
+                              "hasta": info.get("caduca"), "motivo": "", "baja": None, "nombre_baja": None, "retirado": None})
+        for i in estado.get(CLAVE_INVITADOS, []):
+            nombre = next((d["nombre"] for d in config.get("destinatarios", []) if d["id"] == i["inquilino"]), i["inquilino"])
+            lista.append({"codigo": str(i["codigo"]), "persona_id": i["inquilino"], "persona": f"Invitado de {nombre}",
+                          "tipo": "invitado", "nombre_auth": i["nombre_auth"], "desde": i.get("creado"), "hasta": i.get("hasta"),
+                          "motivo": i.get("motivo", ""), "baja": None, "nombre_baja": None, "retirado": None})
+        if lista:
+            estado[CLAVE_CODIGOS] = lista
 
 
 def apuntar_codigo(codigo, persona, tipo, nombre_auth, desde, hasta, motivo=""):
-    estado = cargar_json(ruta_estado(), {})
-    estado.setdefault(CLAVE_CODIGOS, []).append({
-        "codigo": str(codigo), "persona_id": persona["id"], "persona": persona["nombre"], "tipo": tipo,
-        "nombre_auth": nombre_auth, "desde": desde.isoformat(), "hasta": hasta.isoformat() if hasta else None,
-        "motivo": motivo, "baja": None, "nombre_baja": None, "retirado": None})
-    guardar_json(ruta_estado(), estado)
+    with editar_estado() as estado:
+        estado.setdefault(CLAVE_CODIGOS, []).append({
+            "codigo": str(codigo), "persona_id": persona["id"], "persona": persona["nombre"], "tipo": tipo,
+            "nombre_auth": nombre_auth, "desde": desde.isoformat(), "hasta": hasta.isoformat() if hasta else None,
+            "motivo": motivo, "baja": None, "nombre_baja": None, "retirado": None})
 
 
 def marcar_baja(codigo=None, nombre_auth=None, nombre_baja=None, motivo="", retirado=False):
     """Apunta que un código se ha desactivado (y con qué nombre queda en la cerradura)."""
-    estado = cargar_json(ruta_estado(), {})
     ahora = datetime.now().astimezone().isoformat(timespec="seconds")
-    cambiado = False
-    for c in reversed(estado.get(CLAVE_CODIGOS, [])):
-        if c.get("baja") and not nombre_baja:
-            continue
-        if (codigo and c["codigo"] == str(codigo)) or (nombre_auth and c["nombre_auth"] == nombre_auth and not c.get("baja")):
-            c["baja"] = c.get("baja") or ahora
-            c["motivo_baja"] = motivo
-            if nombre_baja:
-                c["nombre_baja"] = nombre_baja
-            if retirado:
-                c["retirado"] = ahora
-            cambiado = True
-            break
-    if cambiado:
-        guardar_json(ruta_estado(), estado)
+    with editar_estado() as estado:
+        for c in reversed(estado.get(CLAVE_CODIGOS, [])):
+            if c.get("baja") and not nombre_baja:
+                continue
+            if (codigo and c["codigo"] == str(codigo)) or (nombre_auth and c["nombre_auth"] == nombre_auth and not c.get("baja")):
+                c["baja"] = c.get("baja") or ahora
+                c["motivo_baja"] = motivo
+                if nombre_baja:
+                    c["nombre_baja"] = nombre_baja
+                if retirado:
+                    c["retirado"] = ahora
+                break
 
 
 def nombre_baja_de(persona_id):
@@ -904,13 +905,9 @@ def borrar_codigos_de(config, nuki, destinatario, existentes=None, motivo="Anula
                       destinatario["nombre"], motivo, nuki.simular)
             borrados += 1
     if not nuki.simular:
-        estado = cargar_json(ruta_estado(), {})
-        quitado = estado.pop(destinatario["id"], None) is not None
-        if destinatario["id"] in estado.get(CLAVE_RENOVACIONES, {}):
-            estado[CLAVE_RENOVACIONES].pop(destinatario["id"])
-            quitado = True
-        if quitado:
-            guardar_json(ruta_estado(), estado)
+        with editar_estado() as estado:
+            estado.pop(destinatario["id"], None)
+            estado.get(CLAVE_RENOVACIONES, {}).pop(destinatario["id"], None)
     return borrados
 
 
@@ -992,13 +989,12 @@ def renovaciones():
 
 
 def _guardar_renovacion(persona_id, rec):
-    estado = cargar_json(ruta_estado(), {})
-    lista = estado.setdefault(CLAVE_RENOVACIONES, {})
-    if rec is None:
-        lista.pop(persona_id, None)
-    else:
-        lista[persona_id] = rec
-    guardar_json(ruta_estado(), estado)
+    with editar_estado() as estado:
+        lista = estado.setdefault(CLAVE_RENOVACIONES, {})
+        if rec is None:
+            lista.pop(persona_id, None)
+        else:
+            lista[persona_id] = rec
 
 
 def _resumen(rec, enlace=None):
@@ -1041,11 +1037,10 @@ def _completar(config, nuki, destinatario, rec):
     apuntar_codigo(rec["codigo"], destinatario,
                    "fijo" if rec["fijo"] else ("semanal" if destinatario.get("automatico", True) else "temporal"),
                    rec["nombre_auth"], desde, hasta)
-    estado = cargar_json(ruta_estado(), {})
-    estado[destinatario["id"]] = {"creado": rec["desde"], "caduca": rec["hasta"], "fijo": rec["fijo"],
-                                  "codigo": rec["codigo"]}
-    estado.get(CLAVE_RENOVACIONES, {}).pop(destinatario["id"], None)
-    guardar_json(ruta_estado(), estado)
+    with editar_estado() as estado:
+        estado[destinatario["id"]] = {"creado": rec["desde"], "caduca": rec["hasta"], "fijo": rec["fijo"],
+                                      "codigo": rec["codigo"]}
+        estado.get(CLAVE_RENOVACIONES, {}).pop(destinatario["id"], None)
     rec["estado"] = "enviado"
 
 
@@ -1123,19 +1118,17 @@ def crear_invitado(config, nuki, inquilino, horas, motivo="", telefono_invitado=
     if not simular:
         apuntar_codigo(codigo, {"id": inquilino["id"], "nombre": f"Invitado de {inquilino['nombre']}"},
                        "invitado", nombre_auth, desde, hasta, motivo)
-        estado = cargar_json(ruta_estado(), {})
-        estado.setdefault(CLAVE_INVITADOS, []).append({
-            "nombre_auth": nombre_auth, "inquilino": inquilino["id"], "codigo": codigo,
-            "motivo": motivo, "telefono": telefono_invitado or "",
-            "creado": desde.isoformat(), "hasta": hasta.isoformat()})
-        guardar_json(ruta_estado(), estado)
+        with editar_estado() as estado:
+            estado.setdefault(CLAVE_INVITADOS, []).append({
+                "nombre_auth": nombre_auth, "inquilino": inquilino["id"], "codigo": codigo,
+                "motivo": motivo, "telefono": telefono_invitado or "",
+                "creado": desde.isoformat(), "hasta": hasta.isoformat()})
     return {"codigo": codigo, "hasta": hasta.isoformat(), "enlace": enlace, "mensaje": texto}
 
 
 def anular_invitado(config, nuki, nombre_auth, simular=False, motivo_registro="Código de invitado anulado"):
     id_cerradura = config["nuki"]["smartlock_id"]
-    estado = cargar_json(ruta_estado(), {})
-    lista = estado.get(CLAVE_INVITADOS, [])
+    lista = cargar_json(ruta_estado(), {}).get(CLAVE_INVITADOS, [])
     inv = next((i for i in lista if i["nombre_auth"] == nombre_auth), None)
     inquilino = next((d["nombre"] for d in config["destinatarios"]
                       if inv and d["id"] == inv["inquilino"]), "")
@@ -1146,8 +1139,8 @@ def anular_invitado(config, nuki, nombre_auth, simular=False, motivo_registro="C
                 retirar_o_vigilar(config, nuki, a, persona, motivo_registro)
     registrar(motivo_registro, inquilino, f"Hasta el {datetime.fromisoformat(inv['hasta']).astimezone():%d/%m/%Y %H:%M}" if inv else "", simular)
     if not simular and inv:
-        estado[CLAVE_INVITADOS] = [i for i in lista if i["nombre_auth"] != nombre_auth]
-        guardar_json(ruta_estado(), estado)
+        with editar_estado() as estado:  # se relee: borrar en la cerradura tarda y pudo cambiar mientras
+            estado[CLAVE_INVITADOS] = [i for i in estado.get(CLAVE_INVITADOS, []) if i["nombre_auth"] != nombre_auth]
 
 
 def limpiar_invitados_caducados(config, nuki):

@@ -71,30 +71,29 @@ def ajustes():
 
 
 def poner_ajustes(activo=None, servidor=None, puerto=None, usuario=None, prefijo=None, password=None):
-    s = cuentas.leer_sistema()
-    a = s.setdefault("mqtt", {})
-    if servidor is not None:
-        servidor = servidor.strip()
-        if servidor and not re.fullmatch(r"[\w.-]+", servidor):
-            raise RuntimeError("El servidor MQTT debe ser un nombre o una IP, sin «mqtt://» ni barras.")
-        a["servidor"] = servidor
-    if puerto is not None:
-        puerto = int(puerto)
-        if not 1 <= puerto <= 65535:
-            raise RuntimeError("Puerto no válido.")
-        a["puerto"] = puerto
-    if usuario is not None:
-        a["usuario"] = usuario.strip()[:64]
-    if prefijo is not None:
-        prefijo = prefijo.strip() or "homeassistant"
-        if not re.fullmatch(r"[\w-]+", prefijo):
-            raise RuntimeError("Prefijo de descubrimiento no válido.")
-        a["prefijo"] = prefijo
-    if activo is not None:
-        if activo and not a.get("servidor"):
-            raise RuntimeError("Escribe primero el servidor MQTT.")
-        a["activo"] = bool(activo)
-    cuentas.guardar_sistema(s)
+    with cuentas.editar_sistema() as s:
+        a = s.setdefault("mqtt", {})
+        if servidor is not None:
+            servidor = servidor.strip()
+            if servidor and not re.fullmatch(r"[\w.-]+", servidor):
+                raise RuntimeError("El servidor MQTT debe ser un nombre o una IP, sin «mqtt://» ni barras.")
+            a["servidor"] = servidor
+        if puerto is not None:
+            puerto = int(puerto)
+            if not 1 <= puerto <= 65535:
+                raise RuntimeError("Puerto no válido.")
+            a["puerto"] = puerto
+        if usuario is not None:
+            a["usuario"] = usuario.strip()[:64]
+        if prefijo is not None:
+            prefijo = prefijo.strip() or "homeassistant"
+            if not re.fullmatch(r"[\w-]+", prefijo):
+                raise RuntimeError("Prefijo de descubrimiento no válido.")
+            a["prefijo"] = prefijo
+        if activo is not None:
+            if activo and not a.get("servidor"):
+                raise RuntimeError("Escribe primero el servidor MQTT.")
+            a["activo"] = bool(activo)
     if password is not None:
         if password:
             cuentas.boveda_guardar(CLAVE_BOVEDA, password, cuentas.CUENTA_SISTEMA)

@@ -26,8 +26,8 @@ def comprobar_requisitos():
     try:
         import cryptography  # noqa: F401
     except ImportError:
-        raise RuntimeError("Faltan dependencias. Instálalas con:  pip install cryptography==43.0.3 "
-                           "websocket-client==1.8.0 paho-mqtt==2.1.0  (o ejecuta las pruebas en el contenedor)")
+        raise RuntimeError("Faltan dependencias. Instálalas con:  pip install cryptography==51.0.1 "
+                           "websocket-client==1.9.2 paho-mqtt==2.2.0 fido2==2.3.0  (o ejecuta las pruebas en el contenedor)")
 
 
 class Instalacion:

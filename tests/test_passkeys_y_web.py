@@ -1,0 +1,51 @@
+"""Passkeys, servidor web y datos compartidos entre hilos."""
+import unittest
+
+from instalacion import Instalacion, comprobar_requisitos
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        comprobar_requisitos()
+        self.i = Instalacion()
+        self.addCleanup(self.i.borrar)
+
+
+class Passkeys(Base):
+    def test_entrar_con_passkey(self):
+        o = self.i.ejecutar("entrar_con_passkey")
+        self.assertEqual([o["sin_sesion"], o["password_mala"], o["reto_de_otro"]], [401, 400, 400])
+        self.assertEqual(o["exige_comprobar"], "required")
+        self.assertEqual(o["alta"], 200)
+        self.assertEqual(o["lista"], [["creada", "id", "nombre", "sitio", "ultimo"]], "no se enseña la clave guardada")
+        self.assertEqual(o["entra"], [200, "gestor1"])
+        for caso in ("repetida", "sin_comprobar_persona", "web_falsa", "otra_direccion", "firma_falsa", "desconocida", "por_ip"):
+            self.assertEqual(o[caso], 400, caso)
+        self.assertEqual(o["contador"], [200, 400, 200])
+        self.assertEqual(o["tras_cambiar"], 200)
+        self.assertEqual(o["tras_restablecer"], 400)
+
+
+class Web(Base):
+    def test_servidor(self):
+        o = self.i.ejecutar("servidor_web")
+        self.assertTrue(o["gzip"])
+        self.assertEqual(o["raros"], [400] * 4)
+        self.assertEqual(o["trozos"], [[200, None, 1024000], [206, "bytes 0-99/1024000", 100],
+                                       [206, "bytes 1023900-1023999/1024000", 100], [206, "bytes 1023950-1023999/1024000", 50],
+                                       [416, "bytes */1024000", 0], [200, None, 1024000]])
+        self.assertEqual(o["intentos"], [5, 7])
+
+
+class Hilos(Base):
+    def test_no_se_pierden_cambios(self):
+        o = self.i.ejecutar("cambios_a_la_vez")
+        self.assertEqual((o["sistema"], o["codigos"]), (80, 80))
+        self.assertEqual(o["secretos"], [str(n) for n in range(8)])
+        self.assertEqual((o["a_medias"], o["permisos"], o["restos"]), (False, "0o600", []))
+
+    def test_eufy_se_corta(self):
+        o = self.i.ejecutar("eufy_se_corta")
+        self.assertIn("Se cortó", o["error"])
+        self.assertTrue(o["rapido"])
+        self.assertEqual((o["pendientes"], o["normal"]), (0, {"v": 7}))
