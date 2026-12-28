@@ -37,6 +37,18 @@ class Web(Base):
         self.assertEqual(o["intentos"], [5, 7])
 
 
+class WhatsAppCaido(Base):
+    def test_aviso(self):
+        o = self.i.ejecutar("whatsapp_caido")
+        for caso in ("nunca_usado", "nunca_usado_luego", "funciona", "corte", "corte_vuelve", "cae", "a_los_14",
+                     "no_repite", "ya_dicho", "cae_otra_vez", "desvinculado_a_proposito"):
+            self.assertEqual(o[caso], [], caso)
+        self.assertIn("lleva 15 min sin funcionar", o["no_llega"][0])
+        self.assertIn("lleva 16 min sin funcionar", o["reintenta"][0])
+        self.assertIn("escanear el QR", o["recuerda"][0])
+        self.assertEqual(o["vuelve"], ["✅ WhatsApp vuelve a funcionar. Ha estado caído 1 d 1 h."])
+
+
 class Hilos(Base):
     def test_no_se_pierden_cambios(self):
         o = self.i.ejecutar("cambios_a_la_vez")

@@ -60,7 +60,7 @@ The UI and docs are in Spanish; issues and pull requests in English are welcome 
 - **Resumen del día**: aperturas y quién, avisos, detecciones de cámara y batería.
 - **Avisos de cámara sin sonido** en una franja horaria (todas las cámaras o solo las elegidas).
 - Si alguien se queda delante de la cámara, las detecciones seguidas se juntan en **un solo mensaje** que se va actualizando.
-- Para los administradores: aviso si el **disco** pasa del 90 % o las **cámaras** llevan 15 min sin conexión.
+- Para los administradores: aviso si el **disco** pasa del 90 % o si las **cámaras** o **WhatsApp** llevan 15 min sin funcionar (y otro cuando WhatsApp vuelve).
 
 **Copia de seguridad** (Ajustes → Casas): diaria o semanal y cifrada con tu contraseña; en el servidor se conservan las últimas (1 a 5, a elegir) y, para tenerlas fuera de casa, las recoge tu Mac con una llave que solo sirve para eso (`copias-fuera/`) o te llegan por Telegram. En el panel se ven las guardadas, con botones para reenviarlas o borrarlas. Cómo recuperarla, en INSTALAR.md.
 

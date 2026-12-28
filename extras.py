@@ -3,7 +3,7 @@
 - Recordatorio de noche si la puerta no está cerrada con llave (con botón «Cerrar ahora»).
 - Resumen diario (entradas, avisos, cámaras y batería).
 - Avisos de cámara sin sonido en una franja horaria o para ciertas cámaras (lo usa camara.py).
-- Salud del servidor para los administradores: disco casi lleno o cámaras desconectadas.
+- Salud del servidor para los administradores: disco casi lleno, cámaras desconectadas o WhatsApp caído.
 - La copia de seguridad semanal (copias.py).
 
 Ajustes de cada casa en cfg["extras"]; lo ya enviado hoy, en datos/sistema (extras_hecho).
@@ -220,6 +220,60 @@ class _Salud:
             self.eufy_caido = None
 
 
+WHATSAPP_CAIDO = 15 * 60         # segundos sin funcionar antes de avisar
+WHATSAPP_RECORDAR = 24 * 3600
+MOTIVOS_WHATSAPP = {
+    "SCAN_QR_CODE": "Se ha desvinculado el teléfono: hay que volver a escanear el QR en la pestaña WhatsApp del panel.",
+    "NO_RESPONDE": "El servicio de WhatsApp está parado o no responde. Reinícialo en la pestaña WhatsApp del panel.",
+    "CLAVE_INCORRECTA": "El servicio de WhatsApp no acepta la clave del panel.",
+}
+
+
+def _duracion(segundos):
+    minutos = int(segundos // 60)
+    dias, horas, minutos = minutos // 1440, minutos % 1440 // 60, minutos % 60
+    return (f"{dias} d {horas} h" if dias else f"{horas} h {minutos} min" if horas else f"{minutos} min")
+
+
+def revisar_whatsapp(estado, ahora=None):
+    """Avisa a los administradores si WhatsApp lleva un rato sin funcionar, lo recuerda cada día y dice
+    cuándo vuelve. Solo si ya había funcionado antes: quien no usa WhatsApp no recibe nada.
+    Se guarda en los ajustes para que un reinicio del panel no repita ni pierda avisos.
+    Devuelve el mensaje si le ha llegado a alguien."""
+    import copias
+    import waha
+    ahora = ahora or time.time()
+    v = cuentas.leer_sistema().get(waha.CLAVE_VIGILADO)
+    texto = None
+    if estado == "WORKING":
+        if v == {}:
+            return None
+        if v and v.get("avisado"):
+            texto = f"✅ WhatsApp vuelve a funcionar. Ha estado caído {_duracion(ahora - v['desde'])}."
+        nuevo = {}
+    elif v is None:
+        return None
+    else:
+        nuevo = {**v, "desde": v.get("desde") or ahora}
+        if ahora - nuevo["desde"] >= WHATSAPP_CAIDO and ahora - v.get("avisado", 0) >= WHATSAPP_RECORDAR:
+            motivo = MOTIVOS_WHATSAPP.get(estado, "La conexión se ha quedado atascada. Reinicia WhatsApp en su pestaña del panel.")
+            texto = (f"⚠️ WhatsApp lleva {_duracion(ahora - nuevo['desde'])} sin funcionar: los códigos "
+                     f"no se están enviando por WhatsApp.\n{motivo}")
+    enviados = copias.avisar_admins(texto) if texto else 0
+    if enviados and nuevo:
+        nuevo["avisado"] = ahora  # si no ha llegado a nadie, se reintenta en la siguiente revisión
+    if nuevo != v:
+        with cuentas.editar_sistema() as s:
+            # si lo han desvinculado mientras tanto, se queda sin vigilar
+            if estado == "WORKING" or waha.CLAVE_VIGILADO in s:
+                s[waha.CLAVE_VIGILADO] = nuevo
+    if not enviados:
+        return None
+    with cuentas.en_cuenta(cuentas.CUENTA_PRINCIPAL, "automático"):
+        nk.registrar("Aviso del servidor", "automático", texto, ok=not nuevo)
+    return texto
+
+
 class Extras(threading.Thread):
     def __init__(self):
         super().__init__(daemon=True)
@@ -238,6 +292,11 @@ class Extras(threading.Thread):
                         revisar_resumen(c["id"], cfg, ahora)
                 except Exception as e:
                     nk.log(f"Extras ({c['id']}): {e}")
+            try:
+                import waha
+                revisar_whatsapp(waha.estado_sesion()["estado"])
+            except Exception as e:
+                nk.log(f"Aviso de WhatsApp: {e}")
             if time.time() - self._salud_cada > 600:
                 self._salud_cada = time.time()
                 try:

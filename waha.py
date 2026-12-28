@@ -144,6 +144,8 @@ def estado_sesion():
     return {"estado": "DESCONOCIDO"}
 
 
+CLAVE_VIGILADO = "whatsapp_vigilado"  # en los ajustes del sistema; lo lleva extras.revisar_whatsapp
+
 # Que el número no aparezca siempre «en línea» (WAHA está conectado todo el día).
 CONFIG_INVISIBLE = {"noweb": {"markOnline": False}}
 
@@ -195,6 +197,8 @@ def iniciar_sesion():
 
 def cerrar_sesion():
     _api("POST", f"/api/sessions/{WAHA_SESION}/logout")
+    with cuentas.editar_sistema() as s:
+        s.pop(CLAVE_VIGILADO, None)  # se ha desvinculado a propósito: no hay que avisar de que no funciona
     _cat("WhatsApp desvinculado (habrá que volver a escanear el QR)")
 
 

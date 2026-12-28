@@ -277,12 +277,16 @@ def _mandar_por_telegram(nombre, contenido):
 
 
 def avisar_admins(texto):
+    """Devuelve a cuántos administradores les ha llegado."""
     import telegram
+    enviados = 0
     for chat in chats_admin():
         try:
             telegram.enviar(chat, texto)
+            enviados += 1
         except Exception:
             pass
+    return enviados
 
 
 def toca(ahora=None):

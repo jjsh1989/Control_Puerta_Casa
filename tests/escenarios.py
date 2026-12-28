@@ -308,6 +308,47 @@ def whatsapp_invisible():
 
 # ---------------------------------------------------------------- foco automático del panel
 
+def whatsapp_caido():
+    """Avisa a los 15 minutos, no repite, recuerda al día siguiente y dice cuándo vuelve."""
+    import copias
+    import extras
+    import waha
+    cuentas.crear_cuenta("Casa")
+    llega, textos = [1], []
+
+    def avisar(texto):
+        textos.append(texto)
+        return llega[0]
+    copias.avisar_admins = avisar
+    waha._api = lambda *a, **k: (200, {})
+    t0, m = 1_800_000_000, 60
+    r = {}
+
+    def pasa(nombre, estado, minuto):
+        textos.clear()
+        extras.revisar_whatsapp(estado, t0 + minuto * m)
+        r[nombre] = list(textos)
+    pasa("nunca_usado", "SCAN_QR_CODE", 0)
+    pasa("nunca_usado_luego", "SCAN_QR_CODE", 100)
+    pasa("funciona", "WORKING", 101)
+    pasa("corte", "STARTING", 110)
+    pasa("corte_vuelve", "WORKING", 118)
+    pasa("cae", "STARTING", 200)
+    pasa("a_los_14", "FAILED", 214)
+    llega[0] = 0
+    pasa("no_llega", "FAILED", 215)
+    llega[0] = 1
+    pasa("reintenta", "FAILED", 216)
+    pasa("no_repite", "FAILED", 300)
+    pasa("recuerda", "SCAN_QR_CODE", 216 + 1440)
+    pasa("vuelve", "WORKING", 200 + 1500)
+    pasa("ya_dicho", "WORKING", 1702)
+    pasa("cae_otra_vez", "NO_RESPONDE", 2000)
+    waha.cerrar_sesion()
+    pasa("desvinculado_a_proposito", "SCAN_QR_CODE", 2100)
+    return r
+
+
 def foco_automatico():
     """Con la opción activada, de noche el panel enciende el foco al detectar movimiento; de día o sin la
     opción, no. Los interruptores rápidos solo cambian los ajustes permitidos."""
