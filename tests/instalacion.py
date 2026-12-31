@@ -41,6 +41,8 @@ class Instalacion:
         for f in list(CODIGO.glob("*.py")) + [CODIGO / "panel.html", CODIGO / "instalar.sh"]:
             if f.exists():
                 shutil.copy2(f, self.raiz / f.name)
+        if (CODIGO / "fuentes").is_dir():
+            shutil.copytree(CODIGO / "fuentes", self.raiz / "fuentes", dirs_exist_ok=True)
         (self.raiz / "datos").mkdir(exist_ok=True)
         secretos = self.raiz / "secretos"
         secretos.mkdir(exist_ok=True)

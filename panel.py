@@ -45,6 +45,7 @@ PUERTO = int(os.environ.get("PANEL_PUERTO", "8765"))
 HOSTS_EXTRA = {h.strip().lower() for h in os.environ.get("PANEL_HOSTS", "").split(",") if h.strip()}
 HTML = (Path(__file__).resolve().parent / "panel.html").read_bytes()
 HTML_GZ = gzip.compress(HTML, 9, mtime=0)  # la página pesa la cuarta parte: abre antes con mala cobertura
+LETRA = (Path(__file__).resolve().parent / "fuentes" / "hanken.woff2").read_bytes()
 
 INACTIVIDAD_MAX = 12 * 3600          # tope absoluto de una sesión sin uso
 INACTIVIDAD_OPCIONES = (5, 15, 30, 60, 240)   # minutos que puede elegir cada usuario
@@ -459,13 +460,12 @@ class Manejador(BaseHTTPRequestHandler):
         cuerpo = datos if isinstance(datos, bytes) else (
             datos.encode() if isinstance(datos, str) else json.dumps(datos).encode())
         self.send_response(codigo)
-        self.send_header("Content-Type", tipo if tipo.startswith(("image", "video")) else f"{tipo}; charset=utf-8")
+        self.send_header("Content-Type", tipo if tipo.startswith(("image", "video", "font")) else f"{tipo}; charset=utf-8")
         self.send_header("Content-Length", str(len(cuerpo)))
-        self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("X-Frame-Options", "DENY")
         self.send_header("Referrer-Policy", "no-referrer")
-        for k, v in (cabeceras or {}).items():
+        for k, v in {"Cache-Control": "no-store", **(cabeceras or {})}.items():
             self.send_header(k, v)
         self.end_headers()
         self.wfile.write(cuerpo)
@@ -609,6 +609,8 @@ class Manejador(BaseHTTPRequestHandler):
                 "Content-Security-Policy": "default-src 'self'; img-src 'self' data:; "
                                            "media-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; "
                                            "connect-src 'self'; frame-ancestors 'none'"})
+        if metodo == "GET" and ruta == "/fuentes/hanken.woff2":
+            return self._responder(200, LETRA, "font/woff2", {"Cache-Control": "public, max-age=2592000"})
         if ruta == "/api/yo":
             return self._yo()
         publica = {"/api/entrar": self._entrar, "/api/configurar": self._configurar, "/api/recuperar": self._recuperar,

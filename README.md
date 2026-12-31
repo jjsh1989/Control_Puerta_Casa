@@ -84,6 +84,7 @@ The UI and docs are in Spanish; issues and pull requests in English are welcome 
 | Archivo | Para qué |
 |---|---|
 | `panel.py`, `panel.html` | Panel web, usuarios, sesiones, avisos y renovación programada |
+| `fuentes/` | Letra del panel (Hanken Grotesk, licencia OFL) |
 | `nuki_codigos.py` | Nuki: códigos, invitados, registro y acciones de la puerta (también desde el terminal) |
 | `cuentas.py` | Casas, usuarios y bóveda cifrada |
 | `alertas.py` | Reglas de aviso y vigilancia del estado de la puerta |

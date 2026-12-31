@@ -30,6 +30,7 @@ class Web(Base):
     def test_servidor(self):
         o = self.i.ejecutar("servidor_web")
         self.assertTrue(o["gzip"])
+        self.assertEqual(o["letra"], [200, "font/woff2", True, False])
         self.assertEqual(o["raros"], [400] * 4)
         self.assertEqual(o["trozos"], [[200, None, 1024000], [206, "bytes 0-99/1024000", 100],
                                        [206, "bytes 1023900-1023999/1024000", 100], [206, "bytes 1023950-1023999/1024000", 50],

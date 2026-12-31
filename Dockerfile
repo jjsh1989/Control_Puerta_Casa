@@ -8,6 +8,7 @@ RUN pip install --no-cache-dir "cryptography==51.0.1" "websocket-client==1.9.2" 
 
 WORKDIR /app
 COPY alertas.py bateria.py bot_puerta.py camara.py copias.py cuentas.py dispositivos.py extras.py ha.py latido.py luz_auto.py nuki_codigos.py nuki_extra.py passkeys.py telegram.py waha.py panel.py panel.html ./
+COPY fuentes ./fuentes
 RUN mkdir -p /app/datos && chown -R puerta:puerta /app/datos
 
 USER puerta
