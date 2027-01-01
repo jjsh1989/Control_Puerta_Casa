@@ -571,6 +571,8 @@ def servidor_web():
     _, _, entera = pedir("GET", "/")
     _, cab, comprimida = pedir("GET", "/", **{"Accept-Encoding": "gzip, br"})
     obs["gzip"] = cab.get("Content-Encoding") == "gzip" and gzip.decompress(comprimida) == entera
+    est, cab, letra = pedir("GET", "/fuentes/hanken.woff2")
+    obs["letra"] = [est, cab["Content-Type"], letra[:4] == b"wOF2", "no-store" in cab["Cache-Control"]]
     obs["raros"] = [pedir("POST", "/api/entrar", c)[0] for c in (b"[1]", b"no-json", {"usuario": 5}, {"password": ["x"]})]
     c, _ = entrar("admin1", "contraseña-ficticia")
     contenido = bytes(range(256)) * 4000
